@@ -21,7 +21,14 @@ import {
   getRecommendedSettings,
 } from '../lib/recommendations';
 import {
+  GeolocationFailure,
+  getLastKnownGpsPos,
+  getReliableCurrentPosition,
+  isGeolocationSupported,
+} from '../lib/geolocation';
+import {
   appendNextZone,
+  areZonesAtDefaultValencia,
   clampChildInsideParent,
   distanceMeters,
   evaluateStormAtElapsed,
@@ -31,6 +38,7 @@ import {
   getStormMaskRings,
   MIN_ZONE_RADIUS_M,
   MIN_ZONES_COUNT,
+  recenterZonesToAnchor,
   removeLastZone,
   VALENCIA_CENTER,
 } from '../lib/zones';
@@ -114,6 +122,46 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
       }
     };
   }, []);
+
+  const autoAnchoredRef = useRef(false);
+  useEffect(() => {
+    if (!canEdit || autoAnchoredRef.current) return;
+    if (!areZonesAtDefaultValencia(localConfigRef.current.zones)) return;
+    autoAnchoredRef.current = true;
+
+    const applyAnchor = (lat: number, lng: number) => {
+      if (!canEditRef.current) return;
+      const curr = localConfigRef.current;
+      if (!areZonesAtDefaultValencia(curr.zones)) return;
+      const shifted = recenterZonesToAnchor(curr.zones, lat, lng);
+      scheduleCommit({ ...curr, zones: shifted }, true);
+      if (mapRef.current && curr.mode !== 'random') {
+        mapRef.current.setView([lat, lng], 14, { animate: true });
+      }
+    };
+
+    const cached = getLastKnownGpsPos(10 * 60 * 1000);
+    if (cached) {
+      applyAnchor(cached.lat, cached.lng);
+    }
+
+    if (!isGeolocationSupported()) return;
+    let cancelled = false;
+    void getReliableCurrentPosition({
+      highAccuracyTimeoutMs: 4500,
+      fallbackTimeoutMs: 7000,
+      maximumAgeMs: 30000,
+    })
+      .then((pos) => {
+        if (cancelled) return;
+        applyAnchor(pos.coords.latitude, pos.coords.longitude);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit]);
 
   const totalStormSec = useMemo(() => {
     return localConfig.zones.reduce((acc, z, idx) => {
@@ -404,13 +452,17 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
   };
 
   const handleUseMyLocation = () => {
-    if (!navigator.geolocation) {
+    if (!isGeolocationSupported()) {
       setGeoStatus('Tu navegador no permite usar el GPS.');
       return;
     }
     setGeoStatus('Buscando tu ubicación...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
+    void getReliableCurrentPosition({
+      highAccuracyTimeoutMs: 5000,
+      fallbackTimeoutMs: 8000,
+      maximumAgeMs: 15000,
+    })
+      .then((pos) => {
         const { latitude, longitude } = pos.coords;
         setGeoStatus(
           isRandomBlind ? 'Zona secreta centrada en tu móvil.' : null
@@ -419,24 +471,19 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
         if (map && !hideMap) {
           map.setView([latitude, longitude], 14, { animate: true });
         }
-        if (canEdit && localConfig.zones.length > 0) {
-          const baseLat = localConfig.zones[0].lat;
-          const baseLng = localConfig.zones[0].lng;
-          const dLat = latitude - baseLat;
-          const dLng = longitude - baseLng;
-          const shifted = localConfig.zones.map((z) => ({
-            ...z,
-            lat: Number((z.lat + dLat).toFixed(6)),
-            lng: Number((z.lng + dLng).toFixed(6)),
-          }));
-          scheduleCommit({ ...localConfig, zones: shifted }, true);
+        if (canEdit && localConfigRef.current.zones.length > 0) {
+          const shifted = recenterZonesToAnchor(
+            localConfigRef.current.zones,
+            latitude,
+            longitude
+          );
+          scheduleCommit({ ...localConfigRef.current, zones: shifted }, true);
         }
-      },
-      () => {
-        setGeoStatus('No pudimos leer tu GPS.');
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+      })
+      .catch((err: unknown) => {
+        const failure = err as Partial<GeolocationFailure> | undefined;
+        setGeoStatus(failure?.message || 'No pudimos leer tu GPS.');
+      });
   };
 
   const handleSetMode = (mode: ZoneMode) => {

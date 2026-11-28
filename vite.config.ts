@@ -149,6 +149,64 @@ export default defineConfig(({command}) => {
           });
         },
       },
+      // Virtual module for secret betatester project export (.txt / .md / .json)
+      {
+        name: 'baliza-project-export-virtual',
+        resolveId(id: string) {
+          if (id === 'virtual:baliza-project-export') {
+            return '\0virtual:baliza-project-export';
+          }
+          return null;
+        },
+        load(id: string) {
+          if (id !== '\0virtual:baliza-project-export') {
+            return null;
+          }
+          const entries: Array<{path: string; content: string}> = [];
+          const rootFiles = [
+            'package.json',
+            'index.html',
+            'metadata.json',
+            'tsconfig.json',
+            'vite.config.ts',
+            'README.md',
+            'firestore.rules',
+            'firebase-blueprint.json',
+            '.env.example',
+            'supabase/schema.sql',
+          ];
+          for (const rel of rootFiles) {
+            const full = path.resolve(rootDir, rel);
+            if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+              entries.push({
+                path: rel,
+                content: fs.readFileSync(full, 'utf8'),
+              });
+            }
+          }
+          const walkSrc = (dir: string) => {
+            if (!fs.existsSync(dir)) return;
+            for (const item of fs.readdirSync(dir, {withFileTypes: true})) {
+              const full = path.join(dir, item.name);
+              if (item.isDirectory()) {
+                if (item.name === 'assets' || item.name === 'node_modules') {
+                  continue;
+                }
+                walkSrc(full);
+              } else if (item.isFile() && /\.(ts|tsx|css)$/i.test(item.name)) {
+                const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+                entries.push({
+                  path: rel,
+                  content: fs.readFileSync(full, 'utf8'),
+                });
+              }
+            }
+          };
+          walkSrc(path.resolve(rootDir, 'src'));
+          entries.sort((a, b) => a.path.localeCompare(b.path));
+          return `export const PROJECT_SOURCE_ENTRIES = ${JSON.stringify(entries)};`;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

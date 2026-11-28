@@ -44,15 +44,23 @@ export function createGpsFilterState(): GpsFilterState {
   };
 }
 
+export interface GpsFilterOptions {
+  maxColdAccuracyM?: number;
+  maxLockedAccuracyM?: number;
+}
+
 export function filterGpsSample(
   prevState: GpsFilterState,
-  sample: RawGpsFix
+  sample: RawGpsFix,
+  options?: GpsFilterOptions
 ): GpsFilterResult {
   const acc = Number.isFinite(sample.accuracy) ? Math.max(1, sample.accuracy) : 25;
+  const maxColdAcc = options?.maxColdAccuracyM ?? MAX_COLD_ACCURACY_M;
+  const maxLockedAcc = options?.maxLockedAccuracyM ?? MAX_LOCKED_ACCURACY_M;
 
   // 1. Filtro de precisión mínima (rechaza rebotes severos de antena en interiores)
   if (!prevState.lastAccepted) {
-    if (acc > MAX_COLD_ACCURACY_M) {
+    if (acc > maxColdAcc) {
       return {
         accepted: false,
         reason: 'low_accuracy',
@@ -83,7 +91,7 @@ export function filterGpsSample(
     };
   }
 
-  if (acc > MAX_LOCKED_ACCURACY_M) {
+  if (acc > maxLockedAcc) {
     return {
       accepted: false,
       reason: 'low_accuracy',
@@ -101,6 +109,27 @@ export function filterGpsSample(
     lng: prev.lng,
     accuracy: prev.accuracy,
   };
+
+  // Si veníamos de una lectura inicial gruesa (Wi-Fi/antena >100m) y ahora llega GPS fino (<=65m), enganchar al instante
+  if (prev.accuracy > 100 && acc <= 65) {
+    const upgradedSmooth: SmoothedGpsFix = {
+      lat: sample.lat,
+      lng: sample.lng,
+      accuracy: acc,
+    };
+    return {
+      accepted: true,
+      reason: 'accepted',
+      position: upgradedSmooth,
+      state: {
+        lastAccepted: { ...sample, accuracy: acc },
+        smoothed: upgradedSmooth,
+        pendingJump: null,
+        rejectedJumps: prevState.rejectedJumps,
+        rejectedLowAccuracy: prevState.rejectedLowAccuracy,
+      },
+    };
+  }
 
   const dtSec = Math.max(0.5, (sample.timestampMs - prev.timestampMs) / 1000);
   const jumpDistM = distanceMeters(prev.lat, prev.lng, sample.lat, sample.lng);

@@ -26,6 +26,7 @@ import {
   isForceLocalSandboxEnabled,
 } from './soloSandbox';
 import { createRandomBotCosmetics } from './cosmetics';
+import { computeSmoothedLatencyMs } from './latency';
 
 function shouldUseRemoteDb(): boolean {
   return Boolean(isSupabaseConfigured && supabase && !isForceLocalSandboxEnabled());
@@ -806,23 +807,33 @@ export function subscribeToMatchLocations(
 interface ClockPingPayload {
   senderId: string;
   t0: number;
+  senderLatencyMs?: number;
 }
 
 interface ClockPongPayload {
   targetId: string;
   t0: number;
   hostNow: number;
+  latencies?: Record<string, number>;
+}
+
+interface RttProbePayload {
+  playerId: string;
+  t0: number;
+  latencyMs?: number;
 }
 
 /**
  * Sincroniza el reloj de cada dispositivo cliente con el reloj del anfitrión
- * mediante pings NTP ligeros por Realtime Broadcast (o BroadcastChannel local).
+ * mediante pings NTP ligeros por Realtime Broadcast (o BroadcastChannel local),
+ * y mide en tiempo real la latencia (ms) de cada jugador conectado.
  */
 export function subscribeToRoomClockSync(
   roomId: string,
   playerId: string,
   isHost: boolean,
-  onOffsetChange: (offsetMs: number) => void
+  onOffsetChange: (offsetMs: number) => void,
+  onLatenciesChange?: (latencies: Record<string, number>) => void
 ): () => void {
   if (isHost) {
     onOffsetChange(0);
@@ -830,14 +841,57 @@ export function subscribeToRoomClockSync(
 
   let disposed = false;
   let lastReportedOffset: number | null = isHost ? 0 : null;
+  let myLatencyMs: number | null = null;
+  const recentRttSamples: number[] = [];
   const recentSamples: Array<{ rtt: number; offset: number; at: number }> = [];
+  const latenciesMap: Record<string, number> = {};
+
+  const emitLatencies = () => {
+    if (disposed || !onLatenciesChange) return;
+    onLatenciesChange({ ...latenciesMap });
+  };
+
+  const recordPeerLatency = (pid: string, ms: number | undefined) => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > 10000) {
+      return;
+    }
+    const clean = Math.round(ms);
+    if (latenciesMap[pid] !== clean) {
+      latenciesMap[pid] = clean;
+      emitLatencies();
+    }
+  };
 
   const handlePong = (payload: ClockPongPayload) => {
+    if (payload.latencies) {
+      let changed = false;
+      for (const [pid, ms] of Object.entries(payload.latencies)) {
+        if (
+          pid !== playerId &&
+          typeof ms === 'number' &&
+          Number.isFinite(ms) &&
+          ms >= 0 &&
+          latenciesMap[pid] !== Math.round(ms)
+        ) {
+          latenciesMap[pid] = Math.round(ms);
+          changed = true;
+        }
+      }
+      if (changed) emitLatencies();
+    }
+
     if (isHost || disposed) return;
     if (payload.targetId !== playerId) return;
     const rxTime = Date.now();
     const rtt = rxTime - payload.t0;
     if (rtt < 0 || rtt > 5000) return;
+
+    const smoothed = computeSmoothedLatencyMs(recentRttSamples, rtt);
+    recentRttSamples.push(Math.max(0, Math.round(rtt)));
+    if (recentRttSamples.length > 6) recentRttSamples.shift();
+    myLatencyMs = smoothed;
+    latenciesMap[playerId] = smoothed;
+    emitLatencies();
 
     const sampleOffset = payload.hostNow + rtt / 2 - rxTime;
     recentSamples.push({ rtt, offset: sampleOffset, at: rxTime });
@@ -875,7 +929,7 @@ export function subscribeToRoomClockSync(
     const timers: number[] = [];
 
     const channel = client.channel(`room-clock-${roomId}`, {
-      config: { broadcast: { self: false } },
+      config: { broadcast: { self: true } },
     });
 
     const sendPing = () => {
@@ -883,10 +937,25 @@ export function subscribeToRoomClockSync(
       const payload: ClockPingPayload = {
         senderId: playerId,
         t0: Date.now(),
+        ...(myLatencyMs !== null ? { senderLatencyMs: myLatencyMs } : {}),
       };
       void channel.send({
         type: 'broadcast',
         event: 'clock_ping',
+        payload,
+      });
+    };
+
+    const sendRttProbe = () => {
+      if (disposed || !isSubscribed) return;
+      const payload: RttProbePayload = {
+        playerId,
+        t0: Date.now(),
+        ...(myLatencyMs !== null ? { latencyMs: myLatencyMs } : {}),
+      };
+      void channel.send({
+        type: 'broadcast',
+        event: 'rtt_probe',
         payload,
       });
     };
@@ -898,10 +967,12 @@ export function subscribeToRoomClockSync(
         if (!data || typeof data.senderId !== 'string' || typeof data.t0 !== 'number') {
           return;
         }
+        recordPeerLatency(data.senderId, data.senderLatencyMs);
         const pong: ClockPongPayload = {
           targetId: data.senderId,
           t0: data.t0,
           hostNow: Date.now(),
+          latencies: { ...latenciesMap },
         };
         void channel.send({
           type: 'broadcast',
@@ -920,22 +991,66 @@ export function subscribeToRoomClockSync(
           handlePong(data);
         }
       })
+      .on('broadcast', { event: 'rtt_probe' }, (msg) => {
+        if (disposed) return;
+        const data = msg.payload as RttProbePayload | undefined;
+        if (!data || typeof data.playerId !== 'string' || typeof data.t0 !== 'number') {
+          return;
+        }
+        if (data.playerId === playerId) {
+          const rxTime = Date.now();
+          const rtt = rxTime - data.t0;
+          if (rtt >= 0 && rtt <= 10000) {
+            const prev = myLatencyMs;
+            const smoothed = computeSmoothedLatencyMs(recentRttSamples, rtt);
+            recentRttSamples.push(Math.max(0, Math.round(rtt)));
+            if (recentRttSamples.length > 6) recentRttSamples.shift();
+            myLatencyMs = smoothed;
+            latenciesMap[playerId] = smoothed;
+            emitLatencies();
+            if (prev === null || Math.abs(smoothed - prev) >= 15) {
+              void channel.send({
+                type: 'broadcast',
+                event: 'latency_share',
+                payload: { playerId, latencyMs: smoothed },
+              });
+            }
+          }
+        } else {
+          recordPeerLatency(data.playerId, data.latencyMs);
+        }
+      })
+      .on('broadcast', { event: 'latency_share' }, (msg) => {
+        if (disposed) return;
+        const data = msg.payload as { playerId?: string; latencyMs?: number } | undefined;
+        if (data && typeof data.playerId === 'string' && data.playerId !== playerId) {
+          recordPeerLatency(data.playerId, data.latencyMs);
+        }
+      })
       .subscribe((status) => {
         isSubscribed = status === 'SUBSCRIBED';
-        if (isSubscribed && !isHost) {
-          sendPing();
-          timers.push(window.setTimeout(sendPing, 250));
-          timers.push(window.setTimeout(sendPing, 650));
+        if (isSubscribed) {
+          sendRttProbe();
+          timers.push(window.setTimeout(sendRttProbe, 450));
+          if (!isHost) {
+            sendPing();
+            timers.push(window.setTimeout(sendPing, 250));
+            timers.push(window.setTimeout(sendPing, 650));
+          }
         }
       });
 
     const intervalId = isHost
       ? 0
       : window.setInterval(sendPing, 3000);
+    const rttIntervalId = window.setInterval(sendRttProbe, 4000);
 
     const handleVisible = () => {
-      if (document.visibilityState === 'visible' && !isHost) {
-        sendPing();
+      if (document.visibilityState === 'visible') {
+        sendRttProbe();
+        if (!isHost) {
+          sendPing();
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisible);
@@ -945,6 +1060,7 @@ export function subscribeToRoomClockSync(
       disposed = true;
       timers.forEach((id) => window.clearTimeout(id));
       if (intervalId) window.clearInterval(intervalId);
+      window.clearInterval(rttIntervalId);
       document.removeEventListener('visibilitychange', handleVisible);
       window.removeEventListener('online', handleVisible);
       void client.removeChannel(channel);
@@ -953,8 +1069,20 @@ export function subscribeToRoomClockSync(
 
   // Fallback local entre pestañas
   let localChannel: BroadcastChannel | null = null;
+  let localTimerId = 0;
   if (typeof BroadcastChannel !== 'undefined') {
     localChannel = new BroadcastChannel(`baliza-clock-${roomId}`);
+    const sendLocalPing = () => {
+      if (disposed || isHost || !localChannel) return;
+      localChannel.postMessage({
+        kind: 'ping',
+        payload: {
+          senderId: playerId,
+          t0: Date.now(),
+          ...(myLatencyMs !== null ? { senderLatencyMs: myLatencyMs } : {}),
+        },
+      });
+    };
     localChannel.onmessage = (
       event: MessageEvent<
         | { kind: 'ping'; payload: ClockPingPayload }
@@ -963,12 +1091,18 @@ export function subscribeToRoomClockSync(
     ) => {
       if (disposed || !event.data) return;
       if (event.data.kind === 'ping' && isHost) {
+        latenciesMap[playerId] = 0;
+        recordPeerLatency(
+          event.data.payload.senderId,
+          event.data.payload.senderLatencyMs
+        );
         localChannel?.postMessage({
           kind: 'pong',
           payload: {
             targetId: event.data.payload.senderId,
             t0: event.data.payload.t0,
             hostNow: Date.now(),
+            latencies: { ...latenciesMap },
           },
         });
       } else if (event.data.kind === 'pong' && !isHost) {
@@ -976,15 +1110,14 @@ export function subscribeToRoomClockSync(
       }
     };
     if (!isHost) {
-      localChannel.postMessage({
-        kind: 'ping',
-        payload: { senderId: playerId, t0: Date.now() },
-      });
+      sendLocalPing();
+      localTimerId = window.setInterval(sendLocalPing, 3500);
     }
   }
 
   return () => {
     disposed = true;
+    if (localTimerId) window.clearInterval(localTimerId);
     localChannel?.close();
   };
 }
@@ -1231,4 +1364,3 @@ export async function removeBotsFromLocalRoom(
   broadcastLocalSync({ type: 'room_updated', roomId });
   return next;
 }
-

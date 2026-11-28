@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Film, Footprints, Loader2, Pause, Play, RotateCcw } from 'lucide-react';
+import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
 import {
   getMapTileSpec,
   loadPreferences,
@@ -18,6 +19,7 @@ import {
   ExtractionBeacon,
   InfectedRecord,
   MatchPathPoint,
+  PlayerCosmetics,
   PlayerRecapRoute,
   PlayerRecord,
   PlayerRole,
@@ -34,6 +36,7 @@ interface MatchRecapMapProps {
   activeZones: StormZonePhase[];
   extractionBeacon?: ExtractionBeacon | null;
   matchDurationSec: number;
+  playerCosmetics?: Record<string, PlayerCosmetics>;
 }
 
 function escapeHtml(value: string): string {
@@ -90,6 +93,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
   activeZones,
   extractionBeacon,
   matchDurationSec,
+  playerCosmetics = {},
 }) => {
   const maxTimelineSec = useMemo(() => {
     let maxT = Math.max(1, Math.ceil(matchDurationSec));
@@ -300,13 +304,21 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
       const isAtEnd = replaySec >= maxTimelineSec - 0.1;
       const safeName = escapeHtml(p.name);
       const safeEmoji = escapeHtml(p.emoji);
+      const safePhoto =
+        !(isAtEnd && caught)
+          ? sanitizeAvatarPhoto(playerCosmetics[p.id]?.avatarPhoto)
+          : undefined;
       const statusBadge =
-        isAtEnd && caught ? '💀' : safeEmoji;
+        isAtEnd && caught
+          ? '💀'
+          : safePhoto
+          ? `<img src="${escapeHtml(safePhoto)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+          : safeEmoji;
 
       const markerIcon = L.divIcon({
         className: 'baliza-recap-marker',
         html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
-          <div style="display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;background:#ffffff;border:2.5px solid #09090B;box-shadow:2px 2px 0 0 ${lineColor};font-size:15px;">${statusBadge}</div>
+          <div style="display:flex;align-items:center;justify-content:center;overflow:hidden;width:30px;height:30px;border-radius:10px;background:#ffffff;border:2.5px solid #09090B;box-shadow:2px 2px 0 0 ${lineColor};font-size:15px;">${statusBadge}</div>
           <span style="margin-top:3px;padding:1px 6px;border-radius:6px;background:#09090B;border:1.5px solid ${lineColor};color:#ffffff;font-size:9px;font-weight:800;white-space:nowrap;">${safeName}</span>
         </div>`,
         iconSize: [0, 0],
@@ -318,7 +330,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
         interactive: false,
       }).addTo(routesGroup);
     });
-  }, [players, recapRoutes, hiddenIds, replaySec, roles, caughtMap, maxTimelineSec]);
+  }, [players, recapRoutes, hiddenIds, replaySec, roles, caughtMap, maxTimelineSec, playerCosmetics]);
 
   const anyRoutesExist = useMemo(
     () =>
@@ -820,6 +832,9 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
                     size="sm"
                     name={p.name}
                     eliminated={Boolean(caught)}
+                    photoUrl={playerCosmetics[p.id]?.avatarPhoto}
+                    avatarEffectId={playerCosmetics[p.id]?.avatarEffectId}
+                    platinumAvatar={playerCosmetics[p.id]?.platinumAvatar}
                   />
                   <div className="min-w-0">
                     <p className="truncate text-xs font-semibold text-slate-900">

@@ -114,6 +114,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     count: 0,
     lastMs: 0,
   });
+  const armedUntilRef = useRef<number>(0);
 
   useEffect(() => subscribePreferences(setPrefs), []);
   useEffect(() => subscribeSecretSandbox(setDebugUnlockAll), []);
@@ -140,13 +141,32 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const handleVersionTap = () => {
     const now = Date.now();
-    if (now - secretTapRef.current.lastMs > 2000) {
+    if (now - secretTapRef.current.lastMs > 2500) {
       secretTapRef.current.count = 0;
     }
     secretTapRef.current.count += 1;
     secretTapRef.current.lastMs = now;
     if (secretTapRef.current.count >= 5) {
       secretTapRef.current.count = 0;
+      if (debugUnlockAll) {
+        armedUntilRef.current = 0;
+        unlockRetroAudio();
+        playPixelUiClick('toggle');
+        setShowDebugModal(true);
+      } else {
+        armedUntilRef.current = now + 15000;
+      }
+    }
+  };
+
+  const handleBuyMeACoffeeClick = (
+    e: React.MouseEvent<HTMLAnchorElement>
+  ) => {
+    const now = Date.now();
+    if (now <= armedUntilRef.current) {
+      e.preventDefault();
+      armedUntilRef.current = 0;
+      secretTapRef.current = { count: 0, lastMs: 0 };
       unlockRetroAudio();
       playPixelUiClick('toggle');
       setShowDebugModal(true);
@@ -225,10 +245,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowDebugModal(true)}
-                  className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800 hover:bg-amber-100"
-                  title="Gestionar o salir del modo Debug"
+                  className="text-[11px] font-medium text-slate-400 hover:text-slate-600"
                 >
-                  Debug · Todos activos
+                  Modo Lab
                 </button>
               )}
             </div>
@@ -268,6 +287,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               color={previewProfile.color}
               size="md"
               name={previewProfile.name || 'Jugador'}
+              photoUrl={previewProfile.avatarPhoto}
               avatarEffectId={equippedCosmetics.avatarEffectId}
               platinumAvatar={equippedCosmetics.platinumAvatar}
             />
@@ -447,6 +467,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                 emoji={previewProfile.emoji}
                                 color={previewProfile.color}
                                 size="sm"
+                                photoUrl={previewProfile.avatarPhoto}
                                 avatarEffectId={item.id}
                                 platinumAvatar={prefs.equippedCosmetics.platinumAvatar}
                               />
@@ -459,7 +480,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             {unlockedAchievementIds.has(item.unlockAchievementId)
                               ? item.description
                               : debugUnlockAll
-                              ? `Debug libre · Logro: ${reqTitle}`
+                              ? `Modo Lab · Logro: ${reqTitle}`
                               : `Logro: ${reqTitle}`}
                           </p>
                         </div>
@@ -725,11 +746,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <div>
               <p
                 onClick={handleVersionTap}
-                className="text-sm font-semibold text-slate-900 select-none cursor-default"
+                className="text-sm font-semibold text-slate-900 select-none cursor-default touch-manipulation"
               >
                 Baliza · v{APP_VERSION}
               </p>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 select-none cursor-default">
                 Creado por <strong className="text-slate-700">{APP_AUTHOR}</strong>
               </p>
             </div>
@@ -754,6 +775,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 href={BUY_ME_A_COFFEE_URL}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={handleBuyMeACoffeeClick}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#FFDD00] px-4 py-2 text-sm font-bold text-slate-950 shadow-xs transition-transform hover:brightness-95 active:scale-[0.99]"
               >
                 <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -803,7 +825,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             syncDebugCosmeticsOnToggle(true);
             unlockRetroAudio();
             playSecretUnlockChime();
-            setShowDebugModal(false);
           }}
           onConfirmDeactivate={() => {
             setSecretSandboxUnlocked(false);

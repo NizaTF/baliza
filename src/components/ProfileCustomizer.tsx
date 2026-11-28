@@ -1,5 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Palette, Plus, Shuffle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, Check, ImagePlus, Palette, Plus, Shuffle, Trash2 } from 'lucide-react';
+import {
+  LoadedAvatarSource,
+  loadAvatarSourceImage,
+  sanitizeAvatarPhoto,
+} from '../lib/avatarPhoto';
+import { AvatarCropModal } from './AvatarCropModal';
+import { CameraCaptureModal } from './CameraCaptureModal';
 import {
   getEquippedCosmetics,
   subscribePreferences,
@@ -54,9 +61,18 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
   const [equippedCosmetics, setEquippedCosmetics] = useState<PlayerCosmetics>(
     () => getEquippedCosmetics()
   );
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [pendingCropSource, setPendingCropSource] =
+    useState<LoadedAvatarSource | null>(null);
+  const pendingSourceRef = useRef<LoadedAvatarSource | null>(null);
+  pendingSourceRef.current = pendingCropSource;
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const safeEmoji = sanitizePlayerEmoji(profile.emoji);
   const safeColor = sanitizeHexColor(profile.color);
+  const safePhoto = sanitizeAvatarPhoto(profile.avatarPhoto);
   const isPresetColor = ACCENT_COLORS.some(
     (c) => c.hex.toUpperCase() === safeColor
   );
@@ -80,6 +96,12 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
     return () => {
       unsubPrefs();
       unsubSandbox();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      pendingSourceRef.current?.cleanup();
     };
   }, []);
 
@@ -116,14 +138,97 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
     }
   };
 
+  const openPhotoPicker = () => {
+    setPhotoError(null);
+    photoInputRef.current?.click();
+  };
+
+  const openLiveCamera = () => {
+    setPhotoError(null);
+    setCameraOpen(true);
+  };
+
+  const handleCameraCaptured = (source: LoadedAvatarSource) => {
+    setCameraOpen(false);
+    setPhotoError(null);
+    setPendingCropSource((prev) => {
+      prev?.cleanup();
+      return source;
+    });
+  };
+
+  const handlePhotoFile = async (file: File | undefined | null) => {
+    if (!file) return;
+    setPhotoError(null);
+    setPhotoBusy(true);
+    try {
+      const loaded = await loadAvatarSourceImage(file);
+      setPendingCropSource((prev) => {
+        prev?.cleanup();
+        return loaded;
+      });
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar esa foto. Prueba con otra.'
+      );
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handlePhotoSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    await handlePhotoFile(file);
+  };
+
+  const handleConfirmCroppedPhoto = (dataUrl: string) => {
+    setPendingCropSource((prev) => {
+      prev?.cleanup();
+      return null;
+    });
+    setPhotoError(null);
+    onChange({
+      ...profile,
+      avatarPhoto: dataUrl,
+    });
+  };
+
+  const handleCancelCrop = () => {
+    setPendingCropSource((prev) => {
+      prev?.cleanup();
+      return null;
+    });
+  };
+
+  const handleRemovePhoto = () => {
+    setPhotoError(null);
+    const next: PlayerProfile = { ...profile };
+    delete next.avatarPhoto;
+    onChange(next);
+  };
+
   const visibleEmojis = showMoreEmojis
     ? Array.from(new Set([...EMOJI_PALETTE, ...EXTRA_EMOJIS]))
     : EMOJI_PALETTE.slice(0, 14);
 
   return (
     <div className="space-y-3">
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        aria-label="Importar foto de perfil"
+        onChange={handlePhotoSelected}
+        className="hidden"
+      />
+
       <div>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label
             htmlFor="player-name-input"
             className="text-sm font-semibold text-slate-900"
@@ -144,18 +249,25 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
             type="button"
             onClick={() => setShowPicker((v) => !v)}
             aria-expanded={showPicker}
-            aria-label="Cambiar icono y color"
-            title="Toca para elegir icono y color"
-            className="shrink-0 rounded-full p-0.5 transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            aria-label="Cambiar icono, foto y color"
+            title="Toca para elegir foto, icono y color"
+            className="relative shrink-0 rounded-full p-0.5 transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
           >
             <PlayerAvatar
               emoji={safeEmoji}
               color={safeColor}
               size="md"
               name={profile.name || 'Jugador'}
+              photoUrl={safePhoto}
               avatarEffectId={equippedCosmetics.avatarEffectId}
               platinumAvatar={equippedCosmetics.platinumAvatar}
             />
+            <span
+              aria-hidden="true"
+              className="absolute -right-0.5 -bottom-0.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-xs"
+            >
+              <Camera className="h-2.5 w-2.5" />
+            </span>
           </button>
 
           <input
@@ -175,6 +287,53 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
             }`}
           />
         </div>
+
+        {!showPicker && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={photoBusy}
+              onClick={openLiveCamera}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Camera className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Hacer foto</span>
+            </button>
+            <button
+              type="button"
+              disabled={photoBusy}
+              onClick={openPhotoPicker}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>
+                {photoBusy
+                  ? 'Cargando…'
+                  : safePhoto
+                  ? 'Cambiar foto'
+                  : 'Importar foto'}
+              </span>
+            </button>
+            {safePhoto && (
+              <button
+                type="button"
+                disabled={photoBusy}
+                onClick={handleRemovePhoto}
+                aria-label="Quitar foto de perfil"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Quitar</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {photoError && !showPicker && (
+          <p className="mt-1.5 text-xs font-semibold text-rose-600" role="alert">
+            {photoError}
+          </p>
+        )}
 
         {equippedCosmetics.nameEffectId && (
           <div className="mt-2 flex items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-1.5">
@@ -198,8 +357,76 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
 
       {showPicker && (
         <div className="space-y-3.5 border-t border-slate-100 pt-3.5">
+          {/* Foto de perfil */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const dropped = e.dataTransfer.files?.[0];
+              void handlePhotoFile(dropped);
+            }}
+            className="space-y-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Foto de perfil propia
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={photoBusy}
+                  onClick={openLiveCamera}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Camera className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>Hacer foto</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={photoBusy}
+                  onClick={openPhotoPicker}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>
+                    {photoBusy
+                      ? 'Procesando…'
+                      : safePhoto
+                      ? 'Cambiar foto'
+                      : 'Importar foto'}
+                  </span>
+                </button>
+                {safePhoto && (
+                  <button
+                    type="button"
+                    disabled={photoBusy}
+                    onClick={handleRemovePhoto}
+                    aria-label="Quitar foto de perfil"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Quitar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            {photoError ? (
+              <p className="text-[11px] font-semibold text-rose-600" role="alert">
+                {photoError}
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                {safePhoto
+                  ? 'Tu foto se muestra dentro de tu aro y sobre el mapa. Puedes cambiarla o quitarla cuando quieras.'
+                  : 'Importa una imagen de tu galería o arrástrala aquí para encuadrarla como foto de perfil.'}
+              </p>
+            )}
+          </div>
+
           {/* Emoji */}
-          <div className="space-y-2">
+          <div className="space-y-2 border-t border-slate-100 pt-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-500">
                 Icono o emoji propio
@@ -376,6 +603,23 @@ export const ProfileCustomizer: React.FC<ProfileCustomizerProps> = ({
           </div>
         </div>
       )}
+      <CameraCaptureModal
+        open={cameraOpen}
+        accentColor={safeColor}
+        onClose={() => setCameraOpen(false)}
+        onCaptured={handleCameraCaptured}
+        onFallbackFilePicked={(file) => {
+          setCameraOpen(false);
+          void handlePhotoFile(file);
+        }}
+      />
+      <AvatarCropModal
+        source={pendingCropSource}
+        accentColor={safeColor}
+        onCancel={handleCancelCrop}
+        onPickAnother={openPhotoPicker}
+        onConfirm={handleConfirmCroppedPhoto}
+      />
     </div>
   );
 };

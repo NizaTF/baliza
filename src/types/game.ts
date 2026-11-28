@@ -2,6 +2,7 @@ export interface PlayerProfile {
   name: string;
   emoji: string;
   color: string;
+  avatarPhoto?: string;
 }
 
 export type RoundDuration = number;
@@ -217,6 +218,7 @@ export interface PlayerCosmetics {
   avatarEffectId?: string;
   platinumName?: PlatinumNameCustomization;
   platinumAvatar?: PlatinumAvatarCustomization;
+  avatarPhoto?: string;
 }
 
 export interface RoomRules {

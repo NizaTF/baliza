@@ -1,4 +1,5 @@
 import { ACCENT_COLORS, EMOJI_PALETTE, PlayerProfile } from '../types/game';
+import { sanitizeAvatarPhoto } from './avatarPhoto';
 import {
   safeLocalGet,
   safeLocalRemove,
@@ -223,10 +224,12 @@ export function loadProfile(): PlayerProfile {
     const raw = safeLocalGet(PROFILE_STORAGE_KEY);
     if (!raw) return getDefaultProfile();
     const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    const avatarPhoto = sanitizeAvatarPhoto(parsed.avatarPhoto);
     return {
       name: typeof parsed.name === 'string' ? parsed.name.slice(0, 12) : '',
       emoji: sanitizePlayerEmoji(parsed.emoji, EMOJI_PALETTE[0]),
       color: sanitizeHexColor(parsed.color, ACCENT_COLORS[0].hex),
+      ...(avatarPhoto ? { avatarPhoto } : {}),
     };
   } catch {
     return getDefaultProfile();
@@ -235,12 +238,14 @@ export function loadProfile(): PlayerProfile {
 
 export function saveProfile(profile: PlayerProfile): void {
   try {
+    const avatarPhoto = sanitizeAvatarPhoto(profile.avatarPhoto);
     safeLocalSet(
       PROFILE_STORAGE_KEY,
       JSON.stringify({
         name: profile.name.slice(0, 12),
         emoji: sanitizePlayerEmoji(profile.emoji, EMOJI_PALETTE[0]),
         color: sanitizeHexColor(profile.color, ACCENT_COLORS[0].hex),
+        ...(avatarPhoto ? { avatarPhoto } : {}),
       })
     );
   } catch {

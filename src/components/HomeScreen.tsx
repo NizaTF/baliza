@@ -5,12 +5,14 @@ import {
   Compass,
   Flag,
   FlaskConical,
+  HelpCircle,
   Plus,
   Shield,
 } from 'lucide-react';
 import { BUILT_IN_PRESETS, loadCustomPresets } from '../lib/presets';
 import { sanitizeRoomCode } from '../lib/storage';
 import { PlayerProfile, RoomRules } from '../types/game';
+import { HomeHelpTour } from './HomeHelpTour';
 import { ProfileCustomizer } from './ProfileCustomizer';
 import { ShareAppButton } from './ShareAppButton';
 
@@ -44,6 +46,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [roomCode, setRoomCode] = useState(initialJoinCode);
   const [nameError, setNameError] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('default');
+  const [showHelpTour, setShowHelpTour] = useState(false);
 
   const allPresets = useMemo(
     () => [...loadCustomPresets(), ...BUILT_IN_PRESETS],
@@ -84,29 +87,42 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:items-center lg:gap-12">
         {/* Panel principal: entra o crea sala en 10 segundos */}
         <section className="clean-card p-5 sm:p-7 space-y-6 lg:col-span-7 lg:order-last">
-          <div className="space-y-1">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              Empezar a jugar
-            </h1>
-            <p className="text-sm text-slate-500">
-              Pon tu nombre, crea una sala o introduce el código de tus amigos.
-            </p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+                Empezar a jugar
+              </h1>
+              <p className="text-sm text-slate-500">
+                Pon tu nombre, crea una sala o introduce el código de tus amigos.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHelpTour(true)}
+              aria-label="Abrir guía de ayuda"
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <HelpCircle className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <span>Ayuda</span>
+            </button>
           </div>
 
-          <ProfileCustomizer
-            profile={profile}
-            onChange={(next) => {
-              if (nameError && next.name.trim().length >= 2) {
-                setNameError(null);
-              }
-              onProfileChange(next);
-            }}
-            nameError={nameError}
-          />
+          <div id="help-target-profile" className="rounded-xl">
+            <ProfileCustomizer
+              profile={profile}
+              onChange={(next) => {
+                if (nameError && next.name.trim().length >= 2) {
+                  setNameError(null);
+                }
+                onProfileChange(next);
+              }}
+              nameError={nameError}
+            />
+          </div>
 
           <div className="space-y-4 border-t border-slate-100 pt-5">
             {/* Crear sala */}
-            <div className="space-y-2.5">
+            <div id="help-target-create" className="space-y-2.5 rounded-xl">
               <button
                 type="button"
                 onClick={handleCreate}
@@ -234,7 +250,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </p>
           </div>
 
-          <ol className="divide-y divide-slate-200/80 border-y border-slate-200/80 text-sm">
+          <ol
+            id="help-target-steps"
+            className="divide-y divide-slate-200/80 border-y border-slate-200/80 text-sm rounded-xl"
+          >
             <li className="flex items-start gap-3 py-3.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
                 <Shield className="h-4 w-4" aria-hidden="true" />
@@ -287,6 +306,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </div>
       </div>
+
+      <HomeHelpTour
+        open={showHelpTour}
+        onClose={() => setShowHelpTour(false)}
+      />
     </div>
   );
 };

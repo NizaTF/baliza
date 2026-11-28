@@ -62,7 +62,9 @@ export const LobbyToastHost: React.FC<LobbyToastHostProps> = ({
           <div
             key={toast.id}
             role="status"
-            className={`pointer-events-auto flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-lg backdrop-blur-md transition-all ${
+            onClick={() => onDismiss(toast.id)}
+            title="Pulsa para cerrar"
+            className={`pointer-events-auto cursor-pointer flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-lg backdrop-blur-md transition-all hover:opacity-95 ${
               isCountdown
                 ? 'border-amber-200 bg-amber-50 text-amber-950'
                 : 'border-slate-200 bg-white/95 text-slate-900'
@@ -100,7 +102,10 @@ export const LobbyToastHost: React.FC<LobbyToastHostProps> = ({
 
             <button
               type="button"
-              onClick={() => onDismiss(toast.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDismiss(toast.id);
+              }}
               aria-label="Cerrar aviso"
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >

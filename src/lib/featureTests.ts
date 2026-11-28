@@ -49,11 +49,16 @@ import {
   stepBotVectors,
 } from './soloSandbox';
 import {
+  applyAnchorToRulesZones,
+  areZonesAtDefaultValencia,
+  computeZoneEdgeIndicator,
   distanceMeters,
   evaluateStormAtElapsed,
   generateExtractionBeacon,
   generateRandomZones,
   getClosestSafePoint,
+  normalizeZonesConfig,
+  recenterZonesToAnchor,
   VALENCIA_CENTER,
 } from './zones';
 import { createMercatorViewport } from './recapVideoMap';
@@ -66,6 +71,28 @@ import {
   shouldDecoyBeVisibleOnMap,
   shouldPlayerBeVisibleOnMap,
 } from './spectator';
+import {
+  computeModifierCountdowns,
+  formatModifierCountdownChip,
+} from './modifierTimers';
+import {
+  classifyLatencyMs,
+  computeSmoothedLatencyMs,
+  formatLatencyMs,
+  getLatencyColorClass,
+} from './latency';
+import {
+  MAX_AVATAR_PHOTO_DATA_URL_LENGTH,
+  computeAvatarDrawMetrics,
+  isSupportedImageFile,
+  normalizeAvatarCrop,
+  sanitizeAvatarPhoto,
+} from './avatarPhoto';
+import { loadProfile, saveProfile } from './storage';
+import {
+  formatProjectBundle,
+  getExportMimeAndExtension,
+} from './projectExportFormat';
 import { DEFAULT_RULES, PlayerRecord, PlayerRole } from '../types/game';
 
 export interface FeatureTestCaseResult {
@@ -465,7 +492,40 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         smooth.accepted && smooth.reason === 'accepted',
         'Movimiento real debe aceptarse y suavizarse con EMA.'
       );
-      return `Precisión mala y salto imposible filtrados (${smooth.state.rejectedJumps} salto).`;
+
+      // Modo resiliente para interiores / Wi-Fi: acepta fix grueso inicial y engancha al instante al llegar GPS fino
+      const indoorInit = filterGpsSample(
+        createGpsFilterState(),
+        {
+          lat: VALENCIA_CENTER.lat + 0.005,
+          lng: VALENCIA_CENTER.lng - 0.005,
+          accuracy: 320,
+          timestampMs: baseMs,
+        },
+        { maxColdAccuracyM: 2500, maxLockedAccuracyM: 250 }
+      );
+      assertCondition(
+        indoorInit.accepted && indoorInit.position !== null,
+        'En modo resiliente debe aceptar lectura inicial Wi-Fi/antena en interiores.'
+      );
+      const crispUpgrade = filterGpsSample(
+        indoorInit.state,
+        {
+          lat: VALENCIA_CENTER.lat,
+          lng: VALENCIA_CENTER.lng,
+          accuracy: 12,
+          timestampMs: baseMs + 1500,
+        },
+        { maxColdAccuracyM: 2500, maxLockedAccuracyM: 250 }
+      );
+      assertCondition(
+        crispUpgrade.accepted &&
+          crispUpgrade.position !== null &&
+          Math.abs(crispUpgrade.position.lat - VALENCIA_CENTER.lat) < 0.0001,
+        'Debe enganchar al instante al pasar de lectura Wi-Fi (>100m) a GPS nítido (<=65m).'
+      );
+
+      return `Precisión mala y salto imposible filtrados + recuperación Wi-Fi→GPS OK.`;
     }
   );
 
@@ -503,6 +563,46 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         distSafe <= snap.currentRadius + 1,
         'Punto de salida seguro dentro del radio.'
       );
+
+      // Indicador direccional de zona fuera de pantalla
+      const onScreenEdge = computeZoneEdgeIndicator({
+        bounds: {
+          north: VALENCIA_CENTER.lat + 0.005,
+          south: VALENCIA_CENTER.lat - 0.005,
+          east: VALENCIA_CENTER.lng + 0.005,
+          west: VALENCIA_CENTER.lng - 0.005,
+        },
+        viewportWidth: 360,
+        viewportHeight: 640,
+        zoneLat: VALENCIA_CENTER.lat,
+        zoneLng: VALENCIA_CENTER.lng,
+        zoneRadiusM: 300,
+        zoneScreenPoint: { x: 180, y: 320 },
+      });
+      const offScreenEast = computeZoneEdgeIndicator({
+        bounds: {
+          north: VALENCIA_CENTER.lat + 0.002,
+          south: VALENCIA_CENTER.lat - 0.002,
+          east: VALENCIA_CENTER.lng + 0.002,
+          west: VALENCIA_CENTER.lng - 0.002,
+        },
+        viewportWidth: 360,
+        viewportHeight: 640,
+        zoneLat: VALENCIA_CENTER.lat,
+        zoneLng: VALENCIA_CENTER.lng + 0.02,
+        zoneRadiusM: 200,
+        zoneScreenPoint: { x: 900, y: 320 },
+        padding: { top: 68, right: 40, bottom: 56, left: 40 },
+      });
+      assertCondition(
+        onScreenEdge === null &&
+          offScreenEast !== null &&
+          offScreenEast.x === 320 &&
+          offScreenEast.angleDeg === 90 &&
+          offScreenEast.distanceM > 500,
+        'El indicador de borde solo debe mostrarse cuando la zona queda fuera del área visible.'
+      );
+
       return `4 zonas, baliza a ${beacon.unlockAtSec}s y radio actual ${Math.round(snap.currentRadius)}m.`;
     }
   );
@@ -971,6 +1071,405 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       return 'Visión total sin niebla, acciones bloqueadas y chat aislado anti-trampas verificados.';
+    }
+  );
+
+  await runCase(
+    'modifier_countdown_timers',
+    'Contadores en vivo de modificadores activos',
+    () => {
+      const hidePhase = computeModifierCountdowns({
+        isHuntPhase: false,
+        hideRemainingSec: 12,
+        huntElapsedSec: 0,
+        roundRemainingSec: 600,
+        timeVictoryEnabled: true,
+        myRole: 'hider',
+        isSpectator: false,
+        matchEnded: false,
+        radarEnabled: true,
+        radarIntervalSec: 20,
+        hunterPhotoEnabled: true,
+        hunterPhotoDelaySec: 15,
+        isPhotoChallengeActive: false,
+        photoChallengeRemainingSec: 0,
+        hasPhotoChallengeFinished: false,
+        classicHintsEnabled: true,
+        classicHintIntervalSec: 30,
+        classicHintRevealRemainingSec: 0,
+        beaconEnabled: true,
+        isBeaconUnlocked: false,
+        beaconUnlockRemainingSec: 90,
+        panicEndgameEnabled: true,
+        isPanicActive: false,
+        panicWindowSec: 60,
+        panicPingIntervalSec: 15,
+        stealthStillEnabled: true,
+        isMyStealthStill: false,
+        stealthRemainingSec: 10,
+        antiCampEnabled: true,
+        antiCampEliminate: false,
+        isMyCampExposed: false,
+        antiCampRemainingSec: 30,
+      });
+
+      const hideById = Object.fromEntries(hidePhase.map((i) => [i.id, i]));
+      assertCondition(
+        hideById.radar?.remainingSec === 12 &&
+          hideById.photo?.remainingSec === 27 &&
+          hideById.classic_hint?.remainingSec === 42 &&
+          hideById.beacon?.remainingSec === 102 &&
+          hideById.panic?.remainingSec === 552 &&
+          hideById.stealth?.remainingSec === 10 &&
+          !hideById.anticamp,
+        'En fase de escondite debe sumar el tiempo de escondite y ocultar quietud.'
+      );
+
+      const huntPhase = computeModifierCountdowns({
+        isHuntPhase: true,
+        hideRemainingSec: 0,
+        huntElapsedSec: 25,
+        roundRemainingSec: 50,
+        timeVictoryEnabled: true,
+        myRole: 'hider',
+        isSpectator: false,
+        matchEnded: false,
+        radarEnabled: true,
+        radarIntervalSec: 20,
+        hunterPhotoEnabled: true,
+        hunterPhotoDelaySec: 15,
+        isPhotoChallengeActive: true,
+        photoChallengeRemainingSec: 18.2,
+        hasPhotoChallengeFinished: false,
+        classicHintsEnabled: true,
+        classicHintIntervalSec: 30,
+        classicHintRevealRemainingSec: 4.4,
+        beaconEnabled: true,
+        isBeaconUnlocked: true,
+        beaconUnlockRemainingSec: 0,
+        panicEndgameEnabled: true,
+        isPanicActive: true,
+        panicWindowSec: 60,
+        panicPingIntervalSec: 15,
+        stealthStillEnabled: true,
+        isMyStealthStill: true,
+        stealthRemainingSec: null,
+        antiCampEnabled: true,
+        antiCampEliminate: true,
+        isMyCampExposed: false,
+        antiCampRemainingSec: 14,
+      });
+
+      const huntById = Object.fromEntries(huntPhase.map((i) => [i.id, i]));
+      assertCondition(
+        huntById.radar?.remainingSec === 15 &&
+          huntById.photo?.status === 'active' &&
+          huntById.photo?.remainingSec === 19 &&
+          huntById.classic_hint?.status === 'active' &&
+          huntById.classic_hint?.remainingSec === 5 &&
+          huntById.beacon?.status === 'active' &&
+          huntById.panic?.status === 'active' &&
+          huntById.panic?.remainingSec === 5 &&
+          huntById.stealth?.status === 'active' &&
+          huntById.anticamp?.remainingSec === 14 &&
+          formatModifierCountdownChip(huntById.radar).includes('15s') &&
+          formatModifierCountdownChip(huntById.stealth).includes('ON'),
+        'En fase de caza debe calcular intervalos restantes y estados activos.'
+      );
+
+      const ended = computeModifierCountdowns({
+        isHuntPhase: true,
+        hideRemainingSec: 0,
+        huntElapsedSec: 100,
+        roundRemainingSec: 0,
+        timeVictoryEnabled: true,
+        myRole: 'hider',
+        isSpectator: false,
+        matchEnded: true,
+        radarEnabled: true,
+        radarIntervalSec: 20,
+        hunterPhotoEnabled: true,
+        hunterPhotoDelaySec: 15,
+        isPhotoChallengeActive: false,
+        photoChallengeRemainingSec: 0,
+        hasPhotoChallengeFinished: true,
+        classicHintsEnabled: false,
+        classicHintIntervalSec: 30,
+        classicHintRevealRemainingSec: 0,
+        beaconEnabled: false,
+        isBeaconUnlocked: false,
+        beaconUnlockRemainingSec: 0,
+        panicEndgameEnabled: false,
+        isPanicActive: false,
+        panicWindowSec: 60,
+        panicPingIntervalSec: 15,
+        stealthStillEnabled: false,
+        isMyStealthStill: false,
+        stealthRemainingSec: null,
+        antiCampEnabled: false,
+        antiCampEliminate: false,
+        isMyCampExposed: false,
+        antiCampRemainingSec: null,
+      });
+      assertCondition(
+        ended.length === 0,
+        'Al finalizar la partida no deben mostrarse contadores activos.'
+      );
+
+      return `${huntPhase.length} contadores simultáneos y formatos verificados.`;
+    }
+  );
+
+  await runCase(
+    'player_network_latency',
+    'Latencia de jugadores (clasificación, formato y suavizado)',
+    () => {
+      assertCondition(
+        classifyLatencyMs(42) === 'good' &&
+          classifyLatencyMs(120) === 'fair' &&
+          classifyLatencyMs(260) === 'poor' &&
+          classifyLatencyMs(null) === 'unknown',
+        'Debe clasificar correctamente latencia buena, media, alta y desconocida.'
+      );
+      assertCondition(
+        formatLatencyMs(42.6) === '43 ms' &&
+          formatLatencyMs(undefined) === '—' &&
+          getLatencyColorClass(40).includes('emerald') &&
+          getLatencyColorClass(250).includes('rose'),
+        'Debe formatear en ms y asignar el color semántico correspondiente.'
+      );
+      const smoothed = computeSmoothedLatencyMs([40, 44, 38], 210);
+      assertCondition(
+        smoothed === 42,
+        `El suavizado por mediana debe amortiguar picos aislados (esperado 42, obtenido ${smoothed}).`
+      );
+      return `43 ms (good), suavizado ${smoothed} ms validados.`;
+    }
+  );
+
+  await runCase(
+    'profile_avatar_photo',
+    'Foto de perfil (validación segura y persistencia local)',
+    () => {
+      const validJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/';
+      const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+      const unsafeSvg = 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4=';
+      const unsafeJs = 'javascript:alert(1)';
+      const huge = `data:image/png;base64,${'A'.repeat(MAX_AVATAR_PHOTO_DATA_URL_LENGTH + 10)}`;
+
+      assertCondition(
+        sanitizeAvatarPhoto(validJpg) === validJpg &&
+          sanitizeAvatarPhoto(validWebp) === validWebp &&
+          sanitizeAvatarPhoto(unsafeSvg) === undefined &&
+          sanitizeAvatarPhoto(unsafeJs) === undefined &&
+          sanitizeAvatarPhoto('https://example.com/a.jpg') === undefined &&
+          sanitizeAvatarPhoto(huge) === undefined,
+        'sanitizeAvatarPhoto debe aceptar solo data URLs JPEG/PNG/WebP seguras y dentro del límite.'
+      );
+
+      saveProfile({
+        name: 'FotoTester',
+        emoji: '🦊',
+        color: '#059669',
+        avatarPhoto: validWebp,
+      });
+      const loaded = loadProfile();
+      assertCondition(
+        loaded.name === 'FotoTester' && loaded.avatarPhoto === validWebp,
+        'saveProfile/loadProfile debe conservar la foto de perfil validada.'
+      );
+
+      const syncedCosmetics = sanitizeEquippedCosmetics(
+        { avatarPhoto: validJpg },
+        new Set(),
+        false
+      );
+      assertCondition(
+        syncedCosmetics.avatarPhoto === validJpg,
+        'sanitizeEquippedCosmetics debe preservar avatarPhoto válido para sincronizarlo en sala.'
+      );
+
+      saveProfile({
+        name: 'FotoTester',
+        emoji: '🦊',
+        color: '#059669',
+      });
+      assertCondition(
+        loadProfile().avatarPhoto === undefined,
+        'Al quitar la foto del perfil debe eliminarse de localStorage.'
+      );
+
+      const clampedCrop = normalizeAvatarCrop({
+        zoom: 5,
+        offsetX: -4,
+        offsetY: 2.5,
+        rotationDeg: 270,
+      });
+      assertCondition(
+        clampedCrop.zoom === 3 &&
+          clampedCrop.offsetX === -1 &&
+          clampedCrop.offsetY === 1 &&
+          clampedCrop.rotationDeg === 270,
+        'normalizeAvatarCrop debe acotar zoom [1..3], offsets [-1..1] y rotación en pasos de 90°.'
+      );
+
+      const metrics = computeAvatarDrawMetrics(800, 400, 160, {
+        zoom: 2,
+        offsetX: 1,
+        offsetY: 0,
+        rotationDeg: 90,
+      });
+      assertCondition(
+        metrics.drawWidth === 640 &&
+          metrics.drawHeight === 320 &&
+          metrics.shiftX > 0 &&
+          metrics.shiftY > -1 &&
+          Math.abs(metrics.rotationRad - Math.PI / 2) < 0.001,
+        'computeAvatarDrawMetrics debe calcular escalado, rotación y desplazamiento correctamente.'
+      );
+
+      assertCondition(
+        isSupportedImageFile({ type: '', name: 'selfie.HEIC' } as File) === true &&
+          isSupportedImageFile({ type: '', name: '1000048291' } as File) === true &&
+          isSupportedImageFile({ type: 'application/octet-stream', name: 'IMG_12' } as File) === true &&
+          isSupportedImageFile({ type: 'image/png', name: 'foto' } as File) === true &&
+          isSupportedImageFile({ type: '', name: 'documento.pdf' } as File) === false &&
+          isSupportedImageFile({ type: 'text/plain', name: 'nota.txt' } as File) === false,
+        'isSupportedImageFile debe aceptar fotos sin extensión/octet-stream de galería y rechazar archivos no imagen.'
+      );
+
+      return 'Validación JPEG/WebP, recorte/zoom/rotación y persistencia OK.';
+    }
+  );
+
+  await runCase(
+    'admin_location_zone_anchoring',
+    'Anclaje automático de zona a la ubicación del admin',
+    () => {
+      const madridAnchor = { lat: 40.416775, lng: -3.70379 };
+      const defaultRules = structuredClone(DEFAULT_RULES);
+      const baseZonesCfg = normalizeZonesConfig(defaultRules);
+      assertCondition(
+        areZonesAtDefaultValencia(baseZonesCfg.zones) === true,
+        'Las reglas por defecto deben detectarse en el centro por defecto.'
+      );
+
+      const anchoredManual = applyAnchorToRulesZones(
+        {
+          ...defaultRules,
+          zonesConfig: {
+            ...baseZonesCfg,
+            mode: 'manual',
+          },
+        },
+        madridAnchor.lat,
+        madridAnchor.lng
+      );
+      const manualZonesCfg = normalizeZonesConfig(anchoredManual);
+      assertCondition(
+        areZonesAtDefaultValencia(manualZonesCfg.zones) === false &&
+          distanceMeters(
+            manualZonesCfg.zones[0].lat,
+            manualZonesCfg.zones[0].lng,
+            madridAnchor.lat,
+            madridAnchor.lng
+          ) < 5,
+        'Debe recentrar zonas manuales por defecto a la ubicación del admin.'
+      );
+
+      const anchoredRandom = applyAnchorToRulesZones(
+        defaultRules,
+        madridAnchor.lat,
+        madridAnchor.lng
+      );
+      const randomZonesCfg = normalizeZonesConfig(anchoredRandom);
+      assertCondition(
+        distanceMeters(
+          randomZonesCfg.zones[0].lat,
+          randomZonesCfg.zones[0].lng,
+          madridAnchor.lat,
+          madridAnchor.lng
+        ) < 5,
+        'Debe generar zonas aleatorias centradas en la ubicación del admin.'
+      );
+
+      const customRules = {
+        ...defaultRules,
+        zonesConfig: {
+          mode: 'manual' as const,
+          zones: recenterZonesToAnchor(baseZonesCfg.zones, 41.3874, 2.1686),
+        },
+      };
+      const untouchedCustom = applyAnchorToRulesZones(
+        customRules,
+        madridAnchor.lat,
+        madridAnchor.lng
+      );
+      const untouchedZonesCfg = normalizeZonesConfig(untouchedCustom);
+      assertCondition(
+        distanceMeters(
+          untouchedZonesCfg.zones[0].lat,
+          untouchedZonesCfg.zones[0].lng,
+          41.3874,
+          2.1686
+        ) < 5,
+        'No debe sobrescribir zonas que el admin ya movió manualmente a otro lugar.'
+      );
+
+      return 'Anclaje manual/aleatorio al admin y preservación de zonas personalizadas OK.';
+    }
+  );
+
+  await runCase(
+    'project_export_for_chat',
+    'Exportación del proyecto para otro chat (.txt, .md, .json)',
+    () => {
+      const sampleFiles = [
+        {
+          path: 'src/App.tsx',
+          content: 'export const app = "Baliza";\n// ```ejemplo\n',
+        },
+        {
+          path: 'package.json',
+          content: '{"name":"baliza"}',
+        },
+      ];
+
+      const txt = formatProjectBundle(sampleFiles, 'txt', '2026-11-28T00:00:00Z');
+      assertCondition(
+        txt.includes('=== FILE: package.json ===') &&
+          txt.includes('=== FILE: src/App.tsx ===') &&
+          txt.includes('=== END FILE: src/App.tsx ==='),
+        'El formato .txt debe incluir delimitadores claros para cada archivo.'
+      );
+
+      const md = formatProjectBundle(sampleFiles, 'md', '2026-11-28T00:00:00Z');
+      assertCondition(
+        md.includes('````tsx') && md.includes('## package.json'),
+        'El formato .md debe usar bloques seguros incluso si el archivo contiene triple tilde.'
+      );
+
+      const jsonRaw = formatProjectBundle(sampleFiles, 'json', '2026-11-28T00:00:00Z');
+      const parsed = JSON.parse(jsonRaw) as {
+        project: string;
+        fileCount: number;
+        files: Array<{ path: string; content: string }>;
+      };
+      assertCondition(
+        parsed.project === 'Baliza' &&
+          parsed.fileCount === 2 &&
+          parsed.files[0].path === 'package.json',
+        'El formato .json debe serializar todos los archivos ordenados.'
+      );
+
+      assertCondition(
+        getExportMimeAndExtension('txt').filename === 'baliza-proyecto.txt' &&
+          getExportMimeAndExtension('md').filename === 'baliza-proyecto.md' &&
+          getExportMimeAndExtension('json').filename === 'baliza-proyecto.json',
+        'Los nombres de archivo exportados deben usar extensiones permitidas.'
+      );
+
+      return 'Formatos .txt, .md y .json generados y verificados.';
     }
   );
 

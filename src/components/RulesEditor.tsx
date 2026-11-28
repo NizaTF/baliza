@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   ChevronRight,
@@ -135,6 +135,14 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
   const [presetName, setPresetName] = useState('');
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!presetNotice) return;
+    const timer = window.setTimeout(() => {
+      setPresetNotice(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [presetNotice]);
+
   const zonesConfig = normalizeZonesConfig(draft);
   const manualRoles = draft.manualRoles || {};
   const selectedSeekersCount = players.filter(
@@ -264,7 +272,13 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
           )}
 
           {presetNotice && (
-            <p className="text-xs font-medium text-emerald-700">{presetNotice}</p>
+            <button
+              type="button"
+              onClick={() => setPresetNotice(null)}
+              className="text-left text-xs font-medium text-emerald-700 hover:underline"
+            >
+              {presetNotice}
+            </button>
           )}
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -610,6 +624,9 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                                   color={p.color}
                                   size="sm"
                                   name={p.name}
+                                  photoUrl={rules.playerCosmetics?.[p.id]?.avatarPhoto}
+                                  avatarEffectId={rules.playerCosmetics?.[p.id]?.avatarEffectId}
+                                  platinumAvatar={rules.playerCosmetics?.[p.id]?.platinumAvatar}
                                 />
                                 <div className="min-w-0">
                                   <p className="truncate text-sm font-semibold text-slate-900">

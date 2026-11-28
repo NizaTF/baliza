@@ -3,6 +3,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   AlertTriangle,
+  ArrowUp,
   Bell,
   Camera,
   CheckCircle2,
@@ -48,6 +49,7 @@ import {
   startBackgroundKeepAlive,
 } from '../lib/backgroundRunner';
 import {
+  computeZoneEdgeIndicator,
   distanceMeters,
   evaluateStormAtElapsed,
   formatDurationSec,
@@ -55,6 +57,7 @@ import {
   getClosestSafePoint,
   getStormMaskRings,
   VALENCIA_CENTER,
+  ZoneEdgeIndicatorState,
 } from '../lib/zones';
 import {
   playBeaconUnlockAlert,
@@ -127,6 +130,20 @@ import {
   shouldDecoyBeVisibleOnMap,
   shouldPlayerBeVisibleOnMap,
 } from '../lib/spectator';
+import {
+  computeModifierCountdowns,
+  formatModifierCountdownChip,
+} from '../lib/modifierTimers';
+import { formatLatencyMs, getLatencyColorClass } from '../lib/latency';
+import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
+import { loadProfile } from '../lib/storage';
+import {
+  GeolocationFailure,
+  getReliableCurrentPosition,
+  isGeolocationSupported,
+  watchReliablePosition,
+} from '../lib/geolocation';
+import { notifyLocationGuardActive } from '../lib/locationGuard';
 import { EliminationOverlay } from './EliminationOverlay';
 import { InfectionOverlay } from './InfectionOverlay';
 import { MatchChatDrawer } from './MatchChatDrawer';
@@ -144,6 +161,7 @@ interface MatchScreenProps {
   players: PlayerRecord[];
   currentPlayerId: string;
   clockOffsetMs?: number;
+  playerLatencies?: Record<string, number>;
   myLocationStatus?: LocationGuardStatus;
   peerLocationStatuses?: Record<string, LocationGuardStatus>;
   onRecheckLocation?: () => Promise<void>;
@@ -225,6 +243,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   players,
   currentPlayerId,
   clockOffsetMs = 0,
+  playerLatencies = {},
   myLocationStatus = 'unsupported',
   peerLocationStatuses = {},
   onRecheckLocation,
@@ -359,6 +378,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const [spectatorFollowId, setSpectatorFollowId] = useState<string | null>(null);
   const [showSpectatorCamMenu, setShowSpectatorCamMenu] = useState(false);
   const [spectatorAntiCheatNotice, setSpectatorAntiCheatNotice] = useState<string | null>(null);
+  const [zoneEdgeIndicator, setZoneEdgeIndicator] = useState<ZoneEdgeIndicatorState | null>(null);
   const [bgKeepAliveOn, setBgKeepAliveOn] = useState(() =>
     isBackgroundKeepAliveActive()
   );
@@ -382,13 +402,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     };
   }, []);
 
-  const effectivePlayerCosmetics = useMemo(
-    () => ({
+  const effectivePlayerCosmetics = useMemo(() => {
+    const myPhoto = sanitizeAvatarPhoto(
+      loadProfile().avatarPhoto ??
+        room.rules.playerCosmetics?.[currentPlayerId]?.avatarPhoto
+    );
+    return {
       ...(room.rules.playerCosmetics || {}),
-      [currentPlayerId]: myEquippedCosmetics,
-    }),
-    [room.rules.playerCosmetics, currentPlayerId, myEquippedCosmetics]
-  );
+      [currentPlayerId]: myPhoto
+        ? { ...myEquippedCosmetics, avatarPhoto: myPhoto }
+        : myEquippedCosmetics,
+    };
+  }, [room.rules.playerCosmetics, currentPlayerId, myEquippedCosmetics]);
 
   const gpsFilterRef = useRef<GpsFilterState>(createGpsFilterState());
   const lastPocketVoiceAtRef = useRef<number>(0);
@@ -443,6 +468,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const photoTimeoutSentRef = useRef<string | null>(null);
 
   const activeZonesRef = useRef(activeZones);
+  const snapshotRef = useRef(evaluateStormAtElapsed(activeZones, 0));
   const startedAtRef = useRef(match?.startedAt);
   const stormDelayMsRef = useRef(0);
   const myRoleRef = useRef(myRole);
@@ -685,7 +711,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
       const timeout = window.setTimeout(() => {
         setCaptureToast(null);
-      }, 6500);
+      }, 5000);
       return () => window.clearTimeout(timeout);
     }
   }, [caughtMap, players, currentPlayerId]);
@@ -757,7 +783,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
       const timeout = window.setTimeout(() => {
         setCaptureToast(null);
-      }, 6500);
+      }, 5000);
       return () => window.clearTimeout(timeout);
     }
   }, [infectedMap, players, currentPlayerId, myInfectedAt]);
@@ -768,12 +794,19 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     accuracy: number,
     timestampMs: number
   ) => {
-    const res = filterGpsSample(gpsFilterRef.current, {
-      lat,
-      lng,
-      accuracy,
-      timestampMs,
-    });
+    const res = filterGpsSample(
+      gpsFilterRef.current,
+      {
+        lat,
+        lng,
+        accuracy,
+        timestampMs,
+      },
+      {
+        maxColdAccuracyM: 2500,
+        maxLockedAccuracyM: 250,
+      }
+    );
     gpsFilterRef.current = res.state;
     setGpsRejectedJumps(res.state.rejectedJumps);
     if (res.position) {
@@ -783,15 +816,16 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     return myPosRef.current;
   };
 
-  // Seguimiento GPS propio con filtro anti-saltos y suavizado EMA
+  // Seguimiento GPS resiliente (alta precisión con respaldo automático estándar/Wi-Fi)
   useEffect(() => {
-    if (!navigator.geolocation) {
+    if (!isGeolocationSupported()) {
       setGpsError('Tu navegador no admite GPS en vivo.');
       return;
     }
 
-    const onSuccess = (pos: GeolocationPosition) => {
+    const handleGpsFix = (pos: GeolocationPosition) => {
       if (joystickActiveRef.current) return;
+      notifyLocationGuardActive();
       setGpsError((prev) => {
         if (prev) {
           void onRecheckLocation?.();
@@ -806,27 +840,28 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       );
     };
 
-    const onErr = () => {
+    const handleGpsErr = (err: GeolocationFailure) => {
       if (joystickActiveRef.current) return;
-      setGpsError('Activa el GPS para ver tu posición y guía de zona.');
+      if (err.code === 'denied') {
+        setGpsError(err.message);
+        void onRecheckLocation?.();
+        return;
+      }
+      setGpsError(err.message);
     };
 
-    const geoOptions: PositionOptions = {
-      enableHighAccuracy: true,
-      maximumAge: 4000,
-      timeout: 10000,
-    };
-
-    const watchId = navigator.geolocation.watchPosition(
-      onSuccess,
-      onErr,
-      geoOptions
-    );
+    const stopWatch = watchReliablePosition(handleGpsFix, handleGpsErr);
 
     const handleResumeFromSleep = () => {
       if (document.visibilityState === 'visible' && !joystickActiveRef.current) {
         void startBackgroundKeepAlive().then((ok) => setBgKeepAliveOn(ok));
-        navigator.geolocation.getCurrentPosition(onSuccess, () => {}, geoOptions);
+        void getReliableCurrentPosition({
+          highAccuracyTimeoutMs: 4500,
+          fallbackTimeoutMs: 7000,
+          maximumAgeMs: 20000,
+        })
+          .then(handleGpsFix)
+          .catch(() => {});
       }
     };
 
@@ -834,7 +869,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     window.addEventListener('focus', handleResumeFromSleep);
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      stopWatch();
       document.removeEventListener('visibilitychange', handleResumeFromSleep);
       window.removeEventListener('focus', handleResumeFromSleep);
     };
@@ -1003,6 +1038,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const snapshot = useMemo(() => {
     return evaluateStormAtElapsed(activeZones, huntElapsedSec);
   }, [activeZones, huntElapsedSec]);
+  snapshotRef.current = snapshot;
 
   const stormOverflowMeters = useMemo(() => {
     if (!myPos) return null;
@@ -1826,6 +1862,97 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     return Number.isFinite(best) ? Math.round(best) : null;
   }, [isPanicActive, myRole, myPos, panicPulseBucket, players, match?.roles, caughtMap, otherLocations]);
 
+  const modifierCountdowns = useMemo(() => {
+    const stealthRemainingSec =
+      stealthStillEnabled && !isSpectator && myRole === 'hider' && !isMyStealthStill
+        ? isHuntPhase && lastMoveStepRef.current !== null
+          ? Math.max(
+              0,
+              stealthStillDelaySec - (nowMs - lastMoveStepRef.current.atMs) / 1000
+            )
+          : stealthStillDelaySec
+        : null;
+    const antiCampRemainingSec =
+      antiCampEnabled && isHuntPhase && !isMyCampExposed
+        ? Math.max(0, antiCampLimitSec - antiCampElapsedSec)
+        : null;
+
+    return computeModifierCountdowns({
+      isHuntPhase,
+      hideRemainingSec,
+      huntElapsedSec,
+      roundRemainingSec,
+      timeVictoryEnabled,
+      myRole,
+      isSpectator,
+      matchEnded: Boolean(matchWinner),
+      radarEnabled,
+      radarIntervalSec,
+      hunterPhotoEnabled,
+      hunterPhotoDelaySec,
+      isPhotoChallengeActive,
+      photoChallengeRemainingSec,
+      hasPhotoChallengeFinished: Boolean(photoChallenge && !isPhotoChallengeActive),
+      classicHintsEnabled,
+      classicHintIntervalSec,
+      classicHintRevealRemainingSec: Math.max(
+        0,
+        (classicHintRevealUntilMs - nowMs) / 1000
+      ),
+      beaconEnabled:
+        Boolean(extractionBeacon) && (room.rules.beaconVictoryEnabled ?? true),
+      isBeaconUnlocked,
+      beaconUnlockRemainingSec,
+      panicEndgameEnabled,
+      isPanicActive,
+      panicWindowSec,
+      panicPingIntervalSec,
+      stealthStillEnabled,
+      isMyStealthStill,
+      stealthRemainingSec,
+      antiCampEnabled,
+      antiCampEliminate,
+      isMyCampExposed,
+      antiCampRemainingSec,
+    });
+  }, [
+    isHuntPhase,
+    hideRemainingSec,
+    huntElapsedSec,
+    roundRemainingSec,
+    timeVictoryEnabled,
+    myRole,
+    isSpectator,
+    matchWinner,
+    radarEnabled,
+    radarIntervalSec,
+    hunterPhotoEnabled,
+    hunterPhotoDelaySec,
+    isPhotoChallengeActive,
+    photoChallengeRemainingSec,
+    photoChallenge,
+    classicHintsEnabled,
+    classicHintIntervalSec,
+    classicHintRevealUntilMs,
+    nowMs,
+    extractionBeacon,
+    room.rules.beaconVictoryEnabled,
+    isBeaconUnlocked,
+    beaconUnlockRemainingSec,
+    panicEndgameEnabled,
+    isPanicActive,
+    panicWindowSec,
+    panicPingIntervalSec,
+    stealthStillEnabled,
+    isMyStealthStill,
+    stealthStillDelaySec,
+    antiCampEnabled,
+    antiCampEliminate,
+    isMyCampExposed,
+    antiCampLimitSec,
+    antiCampElapsedSec,
+  ]);
+
   // Comprobación automática de victoria (buscadores por captura total o escondidos por tiempo agotado)
   useEffect(() => {
     if (matchWinner || !canCheckAllCaught) {
@@ -2002,7 +2129,71 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     peerLocationStatuses,
   ]);
 
-  // Inicializar mapa Leaflet a pantalla completa
+  const fitZonePanoramic = (
+    map: L.Map,
+    lat: number,
+    lng: number,
+    radiusM: number,
+    animate: boolean
+  ) => {
+    const spanM = Math.max(380, radiusM * 2.5);
+    const bounds = L.latLng(lat, lng).toBounds(spanM);
+    map.fitBounds(bounds, {
+      paddingTopLeft: [28, 72],
+      paddingBottomRight: [28, 56],
+      maxZoom: 14,
+      animate,
+    });
+  };
+
+  const updateZoneEdgeIndicator = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const snap = snapshotRef.current;
+    const bounds = map.getBounds();
+    const size = map.getSize();
+    const pt = map.latLngToContainerPoint([snap.currentLat, snap.currentLng]);
+    const next = computeZoneEdgeIndicator({
+      bounds: {
+        north: bounds.getNorth(),
+        south: bounds.getSouth(),
+        east: bounds.getEast(),
+        west: bounds.getWest(),
+      },
+      viewportWidth: size.x,
+      viewportHeight: size.y,
+      zoneLat: snap.currentLat,
+      zoneLng: snap.currentLng,
+      zoneRadiusM: snap.currentRadius,
+      zoneScreenPoint: { x: pt.x, y: pt.y },
+      padding: { top: 68, right: 40, bottom: 56, left: 40 },
+    });
+    setZoneEdgeIndicator((prev) => {
+      if (!prev && !next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.angleDeg === next.angleDeg &&
+        prev.distanceM === next.distanceM
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    updateZoneEdgeIndicator();
+  }, [
+    snapshot.currentLat,
+    snapshot.currentLng,
+    snapshot.currentRadius,
+    activeTab,
+  ]);
+
+  // Inicializar mapa Leaflet con vista panorámica
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
     const first = activeZones[0];
@@ -2011,7 +2202,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         first?.lat ?? VALENCIA_CENTER.lat,
         first?.lng ?? VALENCIA_CENTER.lng,
       ],
-      zoom: 15,
+      zoom: 13,
+      minZoom: 4,
+      zoomSnap: 0.5,
+      zoomDelta: 0.5,
       zoomControl: false,
     });
 
@@ -2065,9 +2259,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     ).addTo(stormGroup);
 
     mapRef.current = map;
+    fitZonePanoramic(
+      map,
+      initialSnap.currentLat,
+      initialSnap.currentLng,
+      initialSnap.currentRadius,
+      false
+    );
     map.on('dragstart', () => {
       setSpectatorFollowId(null);
     });
+    map.on('move zoom resize', updateZoneEdgeIndicator);
     trailLayerRef.current = trailGroup;
     stormMaskRef.current = maskPoly;
     stormBorderRef.current = borderCircle;
@@ -2078,15 +2280,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     guideLayerRef.current = guideGroup;
     othersLayerRef.current = othersGroup;
     selfLayerRef.current = selfGroup;
+    updateZoneEdgeIndicator();
 
     const observer = new ResizeObserver(() => {
       map.invalidateSize();
+      updateZoneEdgeIndicator();
     });
     observer.observe(mapContainerRef.current);
 
     return () => {
       unsubscribePrefs();
       observer.disconnect();
+      map.off('move zoom resize', updateZoneEdgeIndicator);
       map.remove();
       mapRef.current = null;
       trailLayerRef.current = null;
@@ -2567,6 +2772,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           : p.name
       );
       const safeEmoji = escapeHtml(p.emoji);
+      const safePhoto = sanitizeAvatarPhoto(
+        effectivePlayerCosmetics[p.id]?.avatarPhoto
+      );
+      const markerContent = safePhoto
+        ? `<img src="${escapeHtml(safePhoto)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+        : safeEmoji;
       const followRing = isFollowedBySpectator
         ? 'box-shadow:0 0 0 4px rgba(245,158,11,0.75), 0 3px 10px rgba(15,23,42,0.35);'
         : 'box-shadow:0 3px 10px rgba(15,23,42,0.3);';
@@ -2574,7 +2785,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       const icon = L.divIcon({
         className: 'baliza-other-player-marker',
         html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
-          <div style="display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9999px;background:#ffffff;border:3px solid ${borderColor};${followRing}font-size:18px;">${safeEmoji}</div>
+          <div style="display:flex;align-items:center;justify-content:center;overflow:hidden;width:36px;height:36px;border-radius:9999px;background:#ffffff;border:3px solid ${borderColor};${followRing}font-size:18px;">${markerContent}</div>
           <span style="margin-top:3px;padding:1px 6px;border-radius:9999px;background:${borderColor};color:#ffffff;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.25);">${badgeLabel}</span>
         </div>`,
         iconSize: [0, 0],
@@ -2661,6 +2872,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     classicHintRevealUntilMs,
     isHuntPhase,
     nowMs,
+    effectivePlayerCosmetics,
   ]);
 
   // Dibujar mi propia ubicación GPS (o calavera negra pixelada si estoy eliminado)
@@ -2703,13 +2915,19 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const handleCenterMyGps = () => {
     setSpectatorFollowId(null);
     if (myPos && mapRef.current) {
-      mapRef.current.setView([myPos.lat, myPos.lng], 16, { animate: true });
+      mapRef.current.setView([myPos.lat, myPos.lng], 14.5, { animate: true });
       return;
     }
-    if (!navigator.geolocation || !mapRef.current) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
+    if (!isGeolocationSupported() || !mapRef.current) return;
+    void getReliableCurrentPosition({
+      highAccuracyTimeoutMs: 4500,
+      fallbackTimeoutMs: 7500,
+      maximumAgeMs: 25000,
+    })
+      .then((pos) => {
+        notifyLocationGuardActive();
         setGpsError(null);
+        void onRecheckLocation?.();
         const filtered = applyFilteredGpsFix(
           pos.coords.latitude,
           pos.coords.longitude,
@@ -2720,30 +2938,50 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
         };
-        mapRef.current?.setView([target.lat, target.lng], 16, { animate: true });
-      },
-      () => {
-        setGpsError('No pudimos obtener tu ubicación GPS.');
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+        mapRef.current?.setView([target.lat, target.lng], 14.5, { animate: true });
+      })
+      .catch((err: unknown) => {
+        const failure = err as Partial<GeolocationFailure> | undefined;
+        setGpsError(failure?.message || 'No pudimos obtener tu ubicación GPS.');
+      });
+  };
+
+  const handleRetryGps = () => {
+    if (!isGeolocationSupported()) return;
+    void getReliableCurrentPosition({
+      highAccuracyTimeoutMs: 4500,
+      fallbackTimeoutMs: 7500,
+      maximumAgeMs: 20000,
+    })
+      .then((pos) => {
+        notifyLocationGuardActive();
+        setGpsError(null);
+        void onRecheckLocation?.();
+        applyFilteredGpsFix(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.accuracy,
+          pos.timestamp || Date.now()
+        );
+      })
+      .catch((err: unknown) => {
+        const failure = err as Partial<GeolocationFailure> | undefined;
+        setGpsError(failure?.message || 'No pudimos obtener tu ubicación GPS.');
+        void onRecheckLocation?.();
+      });
   };
 
   const handleCenterZone = () => {
     setSpectatorFollowId(null);
     const map = mapRef.current;
     if (!map) return;
-    const zoom =
-      snapshot.currentRadius >= 1500
-        ? 13
-        : snapshot.currentRadius >= 600
-        ? 14
-        : snapshot.currentRadius >= 250
-        ? 15
-        : 16;
-    map.setView([snapshot.currentLat, snapshot.currentLng], zoom, {
-      animate: true,
-    });
+    fitZonePanoramic(
+      map,
+      snapshot.currentLat,
+      snapshot.currentLng,
+      snapshot.currentRadius,
+      true
+    );
   };
 
   const handleZoom = (delta: number) => {
@@ -2768,13 +3006,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         if (!myPosRef.current) {
           setMyPos({ lat: seedLat, lng: seedLng, accuracy: 3 });
         }
-        mapRef.current?.setView([seedLat, seedLng], 16, { animate: true });
+        mapRef.current?.setView([seedLat, seedLng], 14.5, { animate: true });
       } else {
         gpsFilterRef.current = createGpsFilterState();
         setGpsRejectedJumps(0);
-        if (navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
+        if (isGeolocationSupported()) {
+          void getReliableCurrentPosition({
+            highAccuracyTimeoutMs: 4500,
+            fallbackTimeoutMs: 7000,
+            maximumAgeMs: 15000,
+          })
+            .then((pos) => {
+              notifyLocationGuardActive();
               setGpsError(null);
               applyFilteredGpsFix(
                 pos.coords.latitude,
@@ -2782,10 +3025,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 pos.coords.accuracy,
                 pos.timestamp || Date.now()
               );
-            },
-            () => {},
-            { enableHighAccuracy: true, timeout: 6000 }
-          );
+            })
+            .catch(() => {});
         }
       }
       return next;
@@ -3947,14 +4188,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       />
 
       {/* Cabecera flotante mínima (prioridad total al mapa) */}
-      <header className="pointer-events-none relative z-20 px-2.5 pt-2.5 sm:px-5 sm:pt-3.5">
-        <div className="pointer-events-auto mx-auto max-w-2xl space-y-1.5">
+      <header className="pointer-events-none relative z-20 px-2 pt-2 sm:px-4 sm:pt-3">
+        <div className="pointer-events-auto mx-auto max-w-xl space-y-1">
           {/* Barra superior compacta de 1 sola línea */}
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-sm backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-2 py-1 shadow-sm backdrop-blur-md">
             {/* Rol + libres */}
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
               <div
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
                   myCaughtRecord
                     ? 'bg-slate-900 text-white'
                     : myInfectedRecord
@@ -3965,34 +4206,32 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 }`}
               >
                 {myCaughtRecord ? (
-                  <PixelSkull className="h-4 w-4" />
+                  <PixelSkull className="h-3.5 w-3.5" />
                 ) : myRole === 'seeker' ? (
                   <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                 ) : (
                   <Shield className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </div>
-              <div className="min-w-0 flex items-baseline gap-1.5">
-                <h1 className="font-display truncate text-xs sm:text-sm font-bold text-slate-900">
-                  {myCaughtRecord
-                    ? 'Espectador'
-                    : myInfectedRecord
-                    ? 'Infectado'
-                    : myRole === 'seeker'
-                    ? 'Buscador'
-                    : 'Fugitivo'}
-                </h1>
-                <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums shrink-0">
-                  · {hiderStats.activeHiders}/{hiderStats.totalHiders}
-                </span>
-              </div>
+              <span className="font-display truncate text-xs font-bold text-slate-900">
+                {myCaughtRecord
+                  ? 'Espectador'
+                  : myInfectedRecord
+                  ? 'Infectado'
+                  : myRole === 'seeker'
+                  ? 'Buscador'
+                  : 'Fugitivo'}
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                {hiderStats.activeHiders}/{hiderStats.totalHiders}
+              </span>
             </div>
 
             {/* Reloj, Zona y Eventos */}
-            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               {isHuntPhase && timeVictoryEnabled && (
                 <span
-                  className={`font-mono text-xs sm:text-sm font-bold tabular-nums ${
+                  className={`font-mono text-xs font-bold tabular-nums ${
                     roundRemainingSec <= 30 && !matchWinner
                       ? 'text-rose-600 animate-pulse'
                       : 'text-slate-900'
@@ -4003,15 +4242,26 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 </span>
               )}
 
-              <span className="font-mono text-[11px] sm:text-xs font-semibold tabular-nums text-violet-700">
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-violet-700">
                 {isHidePhase
-                  ? `Escondite ${Math.ceil(hideRemainingSec)}s`
+                  ? `⏳ ${Math.ceil(hideRemainingSec)}s`
                   : snapshot.stage === 'final'
-                  ? `Final · ${formatRadius(snapshot.currentRadius)}`
-                  : `Z${snapshot.phaseIndex + 1} · ${formatDurationSec(
+                  ? `Final ${formatRadius(snapshot.currentRadius)}`
+                  : `Z${snapshot.phaseIndex + 1} ${formatDurationSec(
                       snapshot.remainingSec
                     )} · ${formatRadius(snapshot.currentRadius)}`}
               </span>
+
+              {typeof playerLatencies[currentPlayerId] === 'number' && (
+                <span
+                  title="Tu latencia de red"
+                  className={`font-mono text-[10px] font-semibold tabular-nums ${getLatencyColorClass(
+                    playerLatencies[currentPlayerId]
+                  )}`}
+                >
+                  {Math.round(playerLatencies[currentPlayerId])}ms
+                </span>
+              )}
 
               <button
                 type="button"
@@ -4019,13 +4269,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   setShowMapTools(false);
                   setShowEventsModal(true);
                 }}
-                aria-label={`Ver historial de eventos (${matchEvents.length})`}
-                title="Historial de eventos"
-                className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors"
+                aria-label={`Historial (${matchEvents.length})`}
+                title="Historial"
+                className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors"
               >
                 <History className="h-3.5 w-3.5" aria-hidden="true" />
                 {unreadEventsCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 font-mono text-[10px] font-bold text-white">
+                  <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-rose-600 px-1 font-mono text-[9px] font-bold text-white">
                     {unreadEventsCount > 9 ? '9+' : unreadEventsCount}
                   </span>
                 )}
@@ -4033,24 +4283,72 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             </div>
           </div>
 
-          {/* Única franja prioritaria: muestra solo lo más urgente sin tapar el mapa */}
+          {/* Contadores en vivo de modificadores activos */}
+          {!matchWinner && !isRoulettePhase && modifierCountdowns.length > 0 && (
+            <div
+              aria-label="Contadores de modificadores activos"
+              className="flex items-center gap-1 overflow-x-auto rounded-lg border border-slate-200/80 bg-white/90 px-1.5 py-0.5 shadow-xs backdrop-blur-sm"
+            >
+              {modifierCountdowns.map((item) => {
+                const toneClass =
+                  item.status === 'done'
+                    ? 'bg-slate-100 text-slate-400'
+                    : item.status === 'active'
+                    ? item.tone === 'rose'
+                      ? 'bg-rose-600 text-white'
+                      : item.tone === 'emerald'
+                      ? 'bg-emerald-600 text-white'
+                      : item.tone === 'sky'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-amber-400 text-slate-950'
+                    : item.tone === 'rose'
+                    ? 'bg-rose-50 text-rose-700'
+                    : item.tone === 'emerald'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : item.tone === 'sky'
+                    ? 'bg-sky-50 text-sky-700'
+                    : 'bg-amber-50 text-amber-800';
+                return (
+                  <span
+                    key={item.id}
+                    title={`${item.label}: ${
+                      item.status === 'done'
+                        ? 'completado'
+                        : item.status === 'active'
+                        ? item.remainingSec !== null
+                          ? `activo (${item.remainingSec}s)`
+                          : 'activo'
+                        : item.remainingSec !== null
+                        ? `en ${item.remainingSec}s`
+                        : 'pendiente'
+                    }`}
+                    className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums leading-none ${toneClass}`}
+                  >
+                    {formatModifierCountdownChip(item)}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Única franja prioritaria: compacta y sin duplicados */}
           {matchWinner && resultDismissed ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-1.5 text-xs font-semibold text-amber-950 shadow-sm backdrop-blur-xs"
+              className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 px-2.5 py-1 text-[11px] font-semibold text-amber-950 shadow-sm backdrop-blur-xs"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Trophy className="h-3.5 w-3.5 text-amber-600 shrink-0" aria-hidden="true" />
                 <span>
                   {matchWinner === 'hiders'
-                    ? '¡Ganan los Fugitivos!'
-                    : '¡Ganan los Buscadores!'}
+                    ? '¡Ganan Fugitivos!'
+                    : '¡Ganan Buscadores!'}
                 </span>
               </span>
               <button
                 type="button"
                 onClick={() => setResultDismissed(false)}
-                className="min-h-[28px] rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800 shrink-0"
+                className="rounded-lg bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-800 shrink-0"
               >
                 Ver resultado
               </button>
@@ -4058,7 +4356,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : spectatorAntiCheatNotice ? (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              onClick={() => setSpectatorAntiCheatNotice(null)}
+              title="Pulsa para cerrar"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm hover:opacity-95"
             >
               <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{spectatorAntiCheatNotice}</span>
@@ -4066,36 +4366,21 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : isActiveSpectator ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-900/95 px-3 py-1.5 text-xs font-semibold text-white shadow-sm backdrop-blur-xs"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm backdrop-blur-xs"
             >
-              <span className="flex items-center gap-1.5 min-w-0 truncate">
-                <Eye className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
-                <span className="truncate">
-                  {spectatorFollowId
-                    ? `Siguiendo a ${
-                        players.find((p) => p.id === spectatorFollowId)?.name || 'jugador'
-                      }`
-                    : 'Modo Espectador · Ves a todos · Prohibido hacer trampas'}
-                </span>
+              <Eye className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+              <span className="truncate">
+                {spectatorFollowId
+                  ? `Siguiendo a ${
+                      players.find((p) => p.id === spectatorFollowId)?.name || 'jugador'
+                    }`
+                  : 'Espectador · Chat aislado · Anti-trampas'}
               </span>
-              {spectatorFollowId ? (
-                <button
-                  type="button"
-                  onClick={() => setSpectatorFollowId(null)}
-                  className="shrink-0 rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/25"
-                >
-                  Vista libre
-                </button>
-              ) : (
-                <span className="shrink-0 font-mono text-[10px] text-amber-300 uppercase">
-                  Chat aislado
-                </span>
-              )}
             </div>
           ) : !myCaughtRecord && isInStorm && stormOverflowMeters !== null ? (
             <div
               role="alert"
-              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold text-white shadow-sm ${
+              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm ${
                 isStormExposed ? 'bg-rose-600' : 'bg-violet-600'
               }`}
             >
@@ -4103,8 +4388,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">
                   {isStormExposed
-                    ? `Fuera de zona · Visible · ${Math.ceil(stormGraceRemainingSec)}s`
-                    : `Vuelve a la zona en ${Math.ceil(stormGraceRemainingSec)}s`}
+                    ? `Visible · ${Math.ceil(stormGraceRemainingSec)}s`
+                    : `Zona en ${Math.ceil(stormGraceRemainingSec)}s`}
                 </span>
               </span>
               <span className="font-mono tabular-nums shrink-0">
@@ -4114,11 +4399,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : locationTamperingPlayers.length > 0 ? (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm"
             >
               <MapPinOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">
-                {locationTamperingPlayers.map((p) => p.name).join(', ')} apagó su GPS
+                {locationTamperingPlayers.map((p) => p.name).join(', ')} sin GPS
               </span>
             </div>
           ) : allHidersCaught && (!matchWinner || !resultWaitDone) ? (
@@ -4225,23 +4510,19 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : !matchWinner && isHuntPhase && isCapturingBeacon ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm"
             >
-              <span className="flex items-center gap-1.5 truncate">
-                <Radio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  Activando baliza... aguanta {Math.ceil(beaconHoldRemainingSec)}s
-                </span>
-              </span>
+              <Radio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Baliza · {Math.ceil(beaconHoldRemainingSec)}s</span>
             </div>
           ) : isHidePhase && myRole === 'hider' ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              className="flex items-center justify-between gap-2 rounded-xl bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>¡Escóndete antes de que salgan!</span>
+                <span>¡Escóndete!</span>
               </span>
               <span className="font-mono font-bold tabular-nums shrink-0">
                 {Math.ceil(hideRemainingSec)}s
@@ -4250,7 +4531,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : captureToast || abilityToast ? (
             <div
               role="status"
-              className="flex items-center gap-2 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              onClick={() => {
+                setCaptureToast(null);
+                setAbilityToast(null);
+              }}
+              title="Pulsa para cerrar"
+              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-xl bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm hover:opacity-95"
             >
               <PixelSkull className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{captureToast || abilityToast}</span>
@@ -4258,52 +4544,46 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : antiCampWarningSec !== null || isMyCampExposed ? (
             <div
               role="alert"
-              className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold shadow-sm ${
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
                 isMyCampExposed
                   ? 'bg-rose-600 text-white'
                   : 'bg-amber-400 text-slate-950'
               }`}
             >
-              <span>
+              <span className="truncate">
                 🚨{' '}
                 {isMyCampExposed
                   ? antiCampEliminate
-                    ? 'Eliminado por quedarte quieto'
-                    : 'Visible en el mapa por quedarte quieto'
+                    ? 'Eliminado por quietud'
+                    : 'Visible por quietud'
                   : antiCampEliminate
-                  ? `¡No pares! Muévete en ${antiCampWarningSec}s o serás eliminado`
-                  : `Muévete en ${antiCampWarningSec}s o aparecerás en el mapa`}
+                  ? `¡Muévete! ${antiCampWarningSec}s`
+                  : `Muévete en ${antiCampWarningSec}s`}
               </span>
             </div>
           ) : !matchWinner && contractHuntEnabled && myRole === 'seeker' && myContractPlayer ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-1.5 text-xs font-semibold text-rose-950 shadow-sm"
+              className="inline-flex max-w-full items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-2.5 py-1 text-[11px] font-semibold text-rose-950 shadow-sm"
             >
-              <span className="flex items-center gap-1.5 min-w-0 truncate">
-                <Target className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
-                <span className="truncate">
-                  Objetivo: {myContractPlayer.emoji} {myContractPlayer.name}
-                </span>
+              <Target className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+              <span className="truncate">
+                {myContractPlayer.emoji} {myContractPlayer.name}
               </span>
               {myContractsCompleted > 0 && (
-                <span className="font-mono text-[11px] font-bold text-rose-700 shrink-0">
-                  {myContractsCompleted} {myContractsCompleted === 1 ? 'hecho' : 'hechos'}
+                <span className="font-mono text-[10px] font-bold text-rose-700 shrink-0">
+                  · {myContractsCompleted}
                 </span>
               )}
             </div>
           ) : !matchWinner && isHuntPhase && isBeaconUnlocked && extractionBeacon ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-3 py-1.5 text-xs font-semibold text-emerald-950 shadow-sm"
+              className="inline-flex max-w-full items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-2.5 py-1 text-[11px] font-semibold text-emerald-950 shadow-sm"
             >
-              <span className="flex items-center gap-1.5 truncate">
-                <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                <span className="truncate">
-                  {myRole === 'hider'
-                    ? `Baliza activa · aguanta ${beaconHoldSec}s dentro`
-                    : 'Baliza activa · vigila el punto verde'}
-                </span>
+              <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              <span className="truncate">
+                {myRole === 'hider' ? `Baliza ${beaconHoldSec}s` : 'Vigila baliza'}
               </span>
               {beaconDistanceMeters !== null && (
                 <span className="font-mono tabular-nums shrink-0">
@@ -4314,12 +4594,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : !matchWinner && isHuntPhase && classicHintsEnabled && classicHintRevealUntilMs > nowMs ? (
             <div
               role="status"
-              className="flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-xl bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm"
             >
               <span>🧭</span>
               <span className="truncate">
                 {classicHintLabel ||
-                  `Posición visible (${Math.max(
+                  `Pista (${Math.max(
                     1,
                     Math.ceil((classicHintRevealUntilMs - nowMs) / 1000)
                   )}s)`}
@@ -4328,7 +4608,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : !matchWinner && isHuntPhase && isPanicActive ? (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm"
+              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm"
             >
               <span>⚡ Recta final</span>
               {myRole === 'seeker' && panicTargetDistM !== null && (
@@ -4407,8 +4687,15 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           )}
 
           {gpsError && activeTab === 'map' && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-xs">
-              {gpsError}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-xs">
+              <span>{gpsError}</span>
+              <button
+                type="button"
+                onClick={handleRetryGps}
+                className="shrink-0 rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+              >
+                Reintentar
+              </button>
             </div>
           )}
         </div>
@@ -4418,8 +4705,38 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       <div className="pointer-events-none relative z-10 flex-1">
         {activeTab === 'map' && (
           <>
-            {/* Esquina inferior izquierda: Habilidades, Captura y/o Joystick */}
-            <div className="pointer-events-auto absolute left-3 bottom-3 sm:left-5 sm:bottom-4 z-20 flex flex-col items-start gap-2">
+            {/* Indicador direccional en el borde cuando la zona de juego queda fuera de pantalla */}
+            {zoneEdgeIndicator && (
+              <button
+                type="button"
+                onClick={handleCenterZone}
+                aria-label={`Ir a la zona segura (${formatRadius(zoneEdgeIndicator.distanceM)})`}
+                title="Ir a la zona de juego"
+                style={{
+                  left: `${zoneEdgeIndicator.x}px`,
+                  top: `${zoneEdgeIndicator.y}px`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+                className="pointer-events-auto absolute z-20 inline-flex items-center gap-1 rounded-full border border-violet-300 bg-violet-600/95 px-2 py-1 text-[10px] font-bold text-white shadow-lg backdrop-blur-xs hover:bg-violet-700"
+              >
+                <span
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white/20"
+                  style={{
+                    transform: `rotate(${zoneEdgeIndicator.angleDeg}deg)`,
+                  }}
+                >
+                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                </span>
+                <span className="font-mono tabular-nums">
+                  {zoneEdgeIndicator.distanceM >= 1000
+                    ? `${(zoneEdgeIndicator.distanceM / 1000).toFixed(1)}km`
+                    : `${zoneEdgeIndicator.distanceM}m`}
+                </span>
+              </button>
+            )}
+
+            {/* Esquina inferior izquierda: Habilidades, Captura y/o Espectador/Joystick */}
+            <div className="pointer-events-auto absolute left-2.5 bottom-2.5 sm:left-4 sm:bottom-3.5 z-20 flex flex-col items-start gap-1.5">
               {myRole === 'seeker' && !allHidersCaught && !isSpectator && (
                 <button
                   type="button"
@@ -4427,12 +4744,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                     setShowMapTools(false);
                     setActiveTab('players');
                   }}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md hover:bg-rose-700"
+                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-rose-600 px-2.5 text-[11px] font-semibold text-white shadow-md hover:bg-rose-700"
                 >
-                  <UserCheck className="h-4 w-4" aria-hidden="true" />
+                  <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {infectionModeEnabled ? 'Infectar' : 'Capturar'} (
-                    {hiderStats.activeHiders})
+                    {infectionModeEnabled ? 'Infectar' : 'Capturar'} ({hiderStats.activeHiders})
                   </span>
                 </button>
               )}
@@ -4537,27 +4853,27 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 !myCaughtRecord &&
                 abilitiesEnabled &&
                 !(allowTestJoystick && joystickActive) && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     {myRole === 'hider' ? (
                       <>
                         <button
                           type="button"
                           disabled={abilityBusy || abilitiesRemaining <= 0}
                           onClick={() => void handleUseAbility('decoy')}
-                          title={`Colocar señuelo (${abilitiesRemaining}/${abilitiesMax})`}
-                          className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-violet-200 bg-white/95 px-3 text-xs font-semibold text-violet-900 shadow-md backdrop-blur-xs hover:bg-violet-50 disabled:opacity-45"
+                          title={`Señuelo (${abilitiesRemaining}/${abilitiesMax})`}
+                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-violet-200 bg-white/95 px-2.5 text-[11px] font-semibold text-violet-900 shadow-sm backdrop-blur-xs hover:bg-violet-50 disabled:opacity-45"
                         >
                           <span>🎭 Señuelo</span>
                           <span className="font-mono text-[10px] text-violet-600 tabular-nums">
-                            ({abilitiesRemaining})
+                            {abilitiesRemaining}
                           </span>
                         </button>
                         <button
                           type="button"
                           disabled={abilityBusy || abilitiesRemaining <= 0 || isMyCloakActive}
                           onClick={() => void handleUseAbility('cloak')}
-                          title="Ocultarse del radar y pistas"
-                          className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-sky-200 bg-white/95 px-3 text-xs font-semibold text-sky-900 shadow-md backdrop-blur-xs hover:bg-sky-50 disabled:opacity-45"
+                          title="Silencio de radar"
+                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-sky-200 bg-white/95 px-2.5 text-[11px] font-semibold text-sky-900 shadow-sm backdrop-blur-xs hover:bg-sky-50 disabled:opacity-45"
                         >
                           <span>
                             {isMyCloakActive ? `🫥 ${myCloakRemainingSec}s` : '🫥 Silencio'}
@@ -4570,12 +4886,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           type="button"
                           disabled={abilityBusy || abilitiesRemaining <= 0}
                           onClick={() => void handleUseAbility('sonar')}
-                          title={`Lanzar sonar (${abilitiesRemaining}/${abilitiesMax})`}
-                          className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-rose-200 bg-white/95 px-3 text-xs font-semibold text-rose-900 shadow-md backdrop-blur-xs hover:bg-rose-50 disabled:opacity-45"
+                          title={`Sonar (${abilitiesRemaining}/${abilitiesMax})`}
+                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-white/95 px-2.5 text-[11px] font-semibold text-rose-900 shadow-sm backdrop-blur-xs hover:bg-rose-50 disabled:opacity-45"
                         >
                           <span>📡 Sonar</span>
                           <span className="font-mono text-[10px] text-rose-600 tabular-nums">
-                            ({abilitiesRemaining})
+                            {abilitiesRemaining}
                           </span>
                         </button>
                         <button
@@ -4583,10 +4899,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           disabled={abilityBusy || abilitiesRemaining <= 0 || isQuickScanActive}
                           onClick={() => void handleUseAbility('scan')}
                           title="Rastreo rápido"
-                          className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-amber-200 bg-white/95 px-3 text-xs font-semibold text-amber-900 shadow-md backdrop-blur-xs hover:bg-amber-50 disabled:opacity-45"
+                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-amber-200 bg-white/95 px-2.5 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-xs hover:bg-amber-50 disabled:opacity-45"
                         >
                           <span>
-                            {isQuickScanActive ? '⚡ Rastreando...' : '⚡ Rastreo'}
+                            {isQuickScanActive ? '⚡ Activo' : '⚡ Rastreo'}
                           </span>
                         </button>
                       </>
@@ -4605,26 +4921,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
               )}
             </div>
 
-            {/* Esquina inferior derecha: 4 botones esenciales + cajón de herramientas */}
-            <div className="pointer-events-auto absolute right-3 bottom-3 sm:right-5 sm:bottom-4 z-20 flex flex-col items-end gap-2">
+            {/* Esquina inferior derecha: barra compacta de iconos + panel agrupado */}
+            <div className="pointer-events-auto absolute right-2.5 bottom-2.5 sm:right-4 sm:bottom-3.5 z-20 flex flex-col items-end gap-1.5">
               {showMapTools && (
-                <div className="w-60 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur-md space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <span className="font-display font-bold text-slate-900">
-                      Herramientas del mapa
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowMapTools(false)}
-                      aria-label="Cerrar herramientas"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Controles rápidos */}
-                  <div className="space-y-1.5">
+                <div className="w-52 rounded-2xl border border-slate-200 bg-white/95 p-2.5 shadow-xl backdrop-blur-md space-y-2 text-[11px]">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {!isSpectator && (
                       <button
                         type="button"
@@ -4632,19 +4933,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           void handleTogglePocketCompass();
                           setShowMapTools(false);
                         }}
-                        className={`flex w-full min-h-[38px] items-center justify-between rounded-xl border px-3 font-semibold transition-colors ${
+                        className={`flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2 font-semibold transition-colors ${
                           pocketCompassOn
                             ? 'border-slate-900 bg-slate-900 text-white'
                             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <span className="flex items-center gap-2">
-                          <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Brújula y vibración</span>
-                        </span>
-                        <span className="text-[10px] opacity-80">
-                          {pocketCompassOn ? 'ON' : 'OFF'}
-                        </span>
+                        <Navigation className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Brújula</span>
                       </button>
                     )}
 
@@ -4655,189 +4951,151 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           handleToggleJoystick();
                           setShowMapTools(false);
                         }}
-                        className={`flex w-full min-h-[38px] items-center justify-between rounded-xl border px-3 font-semibold transition-colors ${
+                        className={`flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2 font-semibold transition-colors ${
                           joystickActive
                             ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <span className="flex items-center gap-2">
-                          <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Mando virtual</span>
-                        </span>
-                        <span className="text-[10px] opacity-80">
-                          {joystickActive ? 'ON' : 'OFF'}
-                        </span>
+                        <Gamepad2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Mando</span>
                       </button>
                     )}
 
-                    {/* Zoom accesible dentro de herramientas para móvil */}
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleZoom(1)}
-                        className="flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Acercar</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleZoom(-1)}
-                        className="flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Alejar</span>
-                      </button>
-                    </div>
-
-                    {abilitiesEnabled &&
-                      isHuntPhase &&
-                      !myCaughtRecord &&
-                      allowTestJoystick &&
-                      joystickActive && (
-                        <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
-                          {myRole === 'hider' ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={abilityBusy || abilitiesRemaining <= 0}
-                                onClick={() => void handleUseAbility('decoy')}
-                                className="min-h-[36px] rounded-xl border border-violet-200 bg-violet-50 px-2 font-semibold text-violet-900 disabled:opacity-45"
-                              >
-                                🎭 Señuelo ({abilitiesRemaining})
-                              </button>
-                              <button
-                                type="button"
-                                disabled={abilityBusy || abilitiesRemaining <= 0 || isMyCloakActive}
-                                onClick={() => void handleUseAbility('cloak')}
-                                className="min-h-[36px] rounded-xl border border-sky-200 bg-sky-50 px-2 font-semibold text-sky-900 disabled:opacity-45"
-                              >
-                                {isMyCloakActive ? `🫥 ${myCloakRemainingSec}s` : '🫥 Silencio'}
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                disabled={abilityBusy || abilitiesRemaining <= 0}
-                                onClick={() => void handleUseAbility('sonar')}
-                                className="min-h-[36px] rounded-xl border border-rose-200 bg-rose-50 px-2 font-semibold text-rose-900 disabled:opacity-45"
-                              >
-                                📡 Sonar ({abilitiesRemaining})
-                              </button>
-                              <button
-                                type="button"
-                                disabled={abilityBusy || abilitiesRemaining <= 0 || isQuickScanActive}
-                                onClick={() => void handleUseAbility('scan')}
-                                className="min-h-[36px] rounded-xl border border-amber-200 bg-amber-50 px-2 font-semibold text-amber-900 disabled:opacity-45"
-                              >
-                                {isQuickScanActive ? '⚡ Activo' : '⚡ Rastreo'}
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      )}
-
-                    {sandboxUnlocked && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowMapTools(false);
-                          setShowSandboxModal(true);
-                        }}
-                        className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3 font-semibold text-white hover:bg-violet-700"
-                      >
-                        <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Laboratorio Solo</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleZoom(-1)}
+                      aria-label="Alejar mapa"
+                      className="flex h-8 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Alejar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleZoom(1)}
+                      aria-label="Acercar mapa"
+                      className="flex h-8 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Acercar</span>
+                    </button>
                   </div>
 
-                  {/* Estado resumido de modificadores y baliza sin saturar el mapa */}
+                  {abilitiesEnabled &&
+                    isHuntPhase &&
+                    !myCaughtRecord &&
+                    allowTestJoystick &&
+                    joystickActive && (
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
+                        {myRole === 'hider' ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={abilityBusy || abilitiesRemaining <= 0}
+                              onClick={() => void handleUseAbility('decoy')}
+                              className="h-8 rounded-xl border border-violet-200 bg-violet-50 px-2 font-semibold text-violet-900 disabled:opacity-45"
+                            >
+                              🎭 Señuelo ({abilitiesRemaining})
+                            </button>
+                            <button
+                              type="button"
+                              disabled={abilityBusy || abilitiesRemaining <= 0 || isMyCloakActive}
+                              onClick={() => void handleUseAbility('cloak')}
+                              className="h-8 rounded-xl border border-sky-200 bg-sky-50 px-2 font-semibold text-sky-900 disabled:opacity-45"
+                            >
+                              {isMyCloakActive ? `🫥 ${myCloakRemainingSec}s` : '🫥 Silencio'}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={abilityBusy || abilitiesRemaining <= 0}
+                              onClick={() => void handleUseAbility('sonar')}
+                              className="h-8 rounded-xl border border-rose-200 bg-rose-50 px-2 font-semibold text-rose-900 disabled:opacity-45"
+                            >
+                              📡 Sonar ({abilitiesRemaining})
+                            </button>
+                            <button
+                              type="button"
+                              disabled={abilityBusy || abilitiesRemaining <= 0 || isQuickScanActive}
+                              onClick={() => void handleUseAbility('scan')}
+                              className="h-8 rounded-xl border border-amber-200 bg-amber-50 px-2 font-semibold text-amber-900 disabled:opacity-45"
+                            >
+                              {isQuickScanActive ? '⚡ Activo' : '⚡ Rastreo'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                  {sandboxUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMapTools(false);
+                        setShowSandboxModal(true);
+                      }}
+                      className="flex w-full h-8 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-2 font-semibold text-white hover:bg-violet-700"
+                    >
+                      <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Lab Solo</span>
+                    </button>
+                  )}
+
                   {(extractionBeacon ||
                     fogEnabled ||
                     radarEnabled ||
                     trailEnabled ||
                     isMyStealthStill ||
                     classicHintsEnabled) && (
-                    <div className="border-t border-slate-100 pt-2 text-[11px] text-slate-600 space-y-1">
+                    <div className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
                       {extractionBeacon && !isBeaconUnlocked && isHuntPhase && (
-                        <p className="font-medium text-slate-700">
-                          🚩 Baliza en{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatDurationSec(beaconUnlockRemainingSec)}
-                          </span>
+                        <span className="font-semibold text-slate-700">
+                          🚩 {formatDurationSec(beaconUnlockRemainingSec)}
                           {beaconDistanceMeters !== null
                             ? ` · ${Math.round(beaconDistanceMeters)}m`
                             : ''}
-                        </p>
+                        </span>
                       )}
                       {classicHintsEnabled && isHuntPhase && (
-                        <p>
-                          🧭 Próxima pista:{' '}
-                          <span className="font-mono tabular-nums">
-                            {Math.max(
-                              1,
-                              Math.ceil(
-                                classicHintIntervalSec -
-                                  (huntElapsedSec % classicHintIntervalSec)
-                              )
-                            )}
-                            s
-                          </span>
-                        </p>
+                        <span>
+                          🧭{' '}
+                          {Math.max(
+                            1,
+                            Math.ceil(
+                              classicHintIntervalSec -
+                                (huntElapsedSec % classicHintIntervalSec)
+                            )
+                          )}
+                          s
+                        </span>
                       )}
-                      <p className="text-slate-500">
-                        {[
-                          fogEnabled ? `🌑 Apagón ${fogRadiusM}m` : null,
-                          radarEnabled ? `📡 Radar ${radarIntervalSec}s` : null,
-                          trailEnabled ? `👣 Rastro ${trailDurationSec}s` : null,
-                          isMyStealthStill ? '🥷 Sigilo activo' : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
+                      {fogEnabled && <span>🌑 {fogRadiusM}m</span>}
+                      {radarEnabled && <span>📡 {radarIntervalSec}s</span>}
+                      {trailEnabled && <span>👣 {trailDurationSec}s</span>}
+                      {isMyStealthStill && <span>🥷 Sigilo</span>}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Zoom directo solo en pantallas medianas/grandes sin gesto táctil */}
-              <div className="hidden sm:flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-md divide-y divide-slate-100">
-                <button
-                  type="button"
-                  onClick={() => handleZoom(1)}
-                  aria-label="Acercar mapa"
-                  className="flex h-9 w-11 items-center justify-center text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleZoom(-1)}
-                  aria-label="Alejar mapa"
-                  className="flex h-9 w-11 items-center justify-center text-slate-700 hover:bg-slate-50"
-                >
-                  <Minus className="h-4 w-4" />
-                </button>
-              </div>
-
               <button
                 type="button"
                 onClick={() => setShowMapTools((v) => !v)}
-                aria-label="Abrir herramientas del mapa"
+                aria-label="Herramientas del mapa"
                 aria-expanded={showMapTools}
-                title="Herramientas del mapa"
-                className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-md transition-colors ${
+                title="Herramientas"
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors ${
                   showMapTools || pocketCompassOn || joystickActive
                     ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-white'
+                    : 'border-slate-200/90 bg-white/95 text-slate-700 hover:bg-white'
                 }`}
               >
-                <SlidersHorizontal className="h-5 w-5" />
+                <SlidersHorizontal className="h-4 w-4" />
                 {sandboxUnlocked && !showMapTools && (
-                  <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-violet-500" />
+                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-violet-500" />
                 )}
               </button>
 
@@ -4848,13 +5106,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                     setShowMapTools(false);
                     setShowChatDrawer(true);
                   }}
-                  aria-label="Abrir chat de partida"
-                  title="Chat de sala"
-                  className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white/95 text-slate-700 shadow-md hover:bg-white"
+                  aria-label="Chat de sala"
+                  title="Chat"
+                  className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/95 text-slate-700 shadow-md hover:bg-white"
                 >
-                  <MessageSquare className="h-5 w-5" />
+                  <MessageSquare className="h-4 w-4" />
                   {unreadChatCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[10px] font-bold text-white">
+                    <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[9px] font-bold text-white">
                       {unreadChatCount > 9 ? '9+' : unreadChatCount}
                     </span>
                   )}
@@ -4864,21 +5122,21 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
               <button
                 type="button"
                 onClick={handleCenterZone}
-                aria-label="Centrar en la zona segura"
-                title="Ver zona segura"
-                className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white/95 text-violet-600 shadow-md hover:bg-white"
+                aria-label="Ver zona de juego"
+                title="Ver zona"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/95 text-violet-600 shadow-md hover:bg-white"
               >
-                <Target className="h-5 w-5" />
+                <Target className="h-4 w-4" />
               </button>
 
               <button
                 type="button"
                 onClick={handleCenterMyGps}
-                aria-label="Centrar en mi ubicación"
+                aria-label="Mi ubicación"
                 title="Mi ubicación"
-                className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-md hover:bg-emerald-700"
+                className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-md hover:bg-emerald-700"
               >
-                <LocateFixed className="h-5 w-5" />
+                <LocateFixed className="h-4 w-4" />
               </button>
             </div>
           </>
@@ -4992,6 +5250,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                                 size="sm"
                                 name={p.name}
                                 eliminated={Boolean(caughtInfo)}
+                                photoUrl={pCosmetics?.avatarPhoto}
                                 avatarEffectId={pCosmetics?.avatarEffectId}
                                 platinumAvatar={pCosmetics?.platinumAvatar}
                               />
@@ -5058,6 +5317,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                                       · GPS apagado
                                     </span>
                                   )}
+                                  {!isBotPlayerId(p.id) &&
+                                    typeof playerLatencies[p.id] === 'number' && (
+                                      <span
+                                        className={`font-mono tabular-nums ml-1 ${getLatencyColorClass(
+                                          playerLatencies[p.id]
+                                        )}`}
+                                        title="Latencia de red"
+                                      >
+                                        · {formatLatencyMs(playerLatencies[p.id])}
+                                      </span>
+                                    )}
                                 </p>
                               </div>
                             </div>
@@ -5283,63 +5553,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                     </dl>
 
                     <div className="space-y-2 border-t border-slate-100 pt-3">
-                      {chatAllowed && (
-                        <button
-                          type="button"
-                          onClick={() => setShowChatDrawer(true)}
-                          className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <MessageSquare className="h-4 w-4 shrink-0" />
-                          <span>
-                            {isSpectator
-                              ? 'Chat de espectadores'
-                              : 'Abrir chat de sala'}
-                            {unreadChatCount > 0 ? ` (${unreadChatCount})` : ''}
-                          </span>
-                        </button>
-                      )}
-
-                      {!isSpectator && (
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePocketCompass()}
-                          className={`flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors ${
-                            pocketCompassOn
-                              ? 'border-slate-900 bg-slate-900 text-white'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Navigation className="h-4 w-4 shrink-0" />
-                          <span>
-                            {pocketCompassOn
-                              ? 'Apagar brújula y vibración'
-                              : 'Activar brújula y distancia por vibración'}
-                          </span>
-                        </button>
-                      )}
-
-                      {allowTestJoystick && (!isSpectator || sandboxUnlocked) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleToggleJoystick();
-                            setActiveTab('map');
-                          }}
-                          className={`flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors ${
-                            joystickActive
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Gamepad2 className="h-4 w-4 shrink-0" />
-                          <span>
-                            {joystickActive
-                              ? 'Quitar mando virtual (usar GPS real)'
-                              : 'Usar mando virtual (moverse sin caminar)'}
-                          </span>
-                        </button>
-                      )}
-
                       {hunterPhotoEnabled &&
                         !isSpectator &&
                         (isHost || myRole === 'seeker') &&
@@ -5349,12 +5562,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           <button
                             type="button"
                             onClick={() => void onStartPhotoChallenge(hunterPhotoWindowSec)}
-                            className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                            className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
                           >
                             <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span>
-                              Lanzar reto foto ({hunterPhotoWindowSec} s)
-                            </span>
+                            <span>Reto foto ({hunterPhotoWindowSec} s)</span>
                           </button>
                         )}
 
@@ -5366,7 +5577,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           const perm = await requestBackgroundNotificationPermission();
                           setNotifPerm(perm);
                         }}
-                        className={`flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors ${
+                        className={`flex w-full min-h-[40px] items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors ${
                           bgKeepAliveOn && notifPerm === 'granted'
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -5375,23 +5586,32 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                         <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>
                           {bgKeepAliveOn && notifPerm === 'granted'
-                            ? 'Avisos con pantalla apagada activos'
-                            : 'Activar avisos con pantalla apagada'}
+                            ? 'Avisos en 2.º plano activos'
+                            : 'Activar avisos en 2.º plano'}
                         </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowSettingsModal(true)}
+                        className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Ajustes de app</span>
                       </button>
 
                       {isHost &&
                         (confirmAction === 'end' ? (
                           <div className="rounded-xl bg-slate-100 p-3 space-y-2">
                             <p className="text-xs font-semibold text-slate-900">
-                              ¿Terminar la partida y volver todos a la sala?
+                              ¿Terminar la partida?
                             </p>
                             <div className="flex gap-2">
                               <button
                                 type="button"
                                 onClick={() => setConfirmAction(null)}
                                 disabled={busyAction}
-                                className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+                                className="min-h-[36px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
                               >
                                 Cancelar
                               </button>
@@ -5399,9 +5619,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                                 type="button"
                                 onClick={handleConfirmEnd}
                                 disabled={busyAction}
-                                className="min-h-[38px] flex-1 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+                                className="min-h-[36px] flex-1 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
                               >
-                                {busyAction ? 'Finalizando...' : 'Sí, terminar'}
+                                {busyAction ? 'Finalizando...' : 'Terminar'}
                               </button>
                             </div>
                           </div>
@@ -5409,7 +5629,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmAction('end')}
-                            className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+                            className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                           >
                             <Flag className="h-4 w-4" aria-hidden="true" />
                             <span>Terminar partida</span>
@@ -5420,15 +5640,15 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                         <div className="rounded-xl bg-rose-50 p-3 space-y-2">
                           <p className="text-xs font-semibold text-rose-900">
                             {isHost
-                              ? '¿Cerrar y borrar la sala para todos?'
-                              : '¿Seguro que quieres salir?'}
+                              ? '¿Cerrar la sala para todos?'
+                              : '¿Salir de la partida?'}
                           </p>
                           <div className="flex gap-2">
                             <button
                               type="button"
                               onClick={() => setConfirmAction(null)}
                               disabled={busyAction}
-                              className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+                              className="min-h-[36px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
                             >
                               Cancelar
                             </button>
@@ -5436,9 +5656,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                               type="button"
                               onClick={handleConfirmLeave}
                               disabled={busyAction}
-                              className="min-h-[38px] flex-1 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700"
+                              className="min-h-[36px] flex-1 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700"
                             >
-                              {busyAction ? 'Saliendo...' : 'Sí, salir'}
+                              {busyAction ? 'Saliendo...' : 'Salir'}
                             </button>
                           </div>
                         </div>
@@ -5446,39 +5666,16 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmAction('leave')}
-                          className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+                          className="flex w-full min-h-[40px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                         >
                           <LogOut className="h-4 w-4" aria-hidden="true" />
-                          <span>
-                            {isHost ? 'Cerrar sala' : 'Salir de la partida'}
-                          </span>
+                          <span>{isHost ? 'Cerrar sala' : 'Salir'}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setShowEventsModal(true)}
-                        className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <History className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Historial de eventos ({matchEvents.length})</span>
-                      </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setShowSettingsModal(true)}
-                        className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Configuración (tema, sonido, fuente)</span>
-                      </button>
-
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                        <span>
-                          Baliza <strong className="font-mono text-slate-700">v{APP_VERSION}</strong>
-                        </span>
-                        <span>
-                          Creado por <strong className="text-slate-700">{APP_AUTHOR}</strong>
-                        </span>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-400">
+                        <span className="font-mono">v{APP_VERSION}</span>
+                        <span>{APP_AUTHOR}</span>
                       </div>
                     </div>
                   </div>
@@ -5494,7 +5691,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         aria-label="Pestañas de partida"
         className="relative z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md"
       >
-        <div className="mx-auto grid max-w-2xl grid-cols-4 gap-1 px-2 py-1 pb-safe">
+        <div className="mx-auto grid max-w-2xl grid-cols-4 gap-1 px-2 py-0.5 pb-safe">
           {(
             [
               { id: 'map', label: 'Mapa', Icon: MapIcon },
@@ -5504,7 +5701,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 Icon: Users,
               },
               { id: 'storm', label: 'Zonas', Icon: Compass },
-              { id: 'match', label: 'Opciones', Icon: Clock },
+              { id: 'match', label: 'Ajustes', Icon: Settings },
             ] as const
           ).map(({ id, label, Icon }) => {
             const active = activeTab === id;
@@ -5519,7 +5716,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   setActiveTab(id);
                 }}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[42px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`flex min-h-[38px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-emerald-50 text-emerald-700'
                     : 'text-slate-500 hover:text-slate-900'

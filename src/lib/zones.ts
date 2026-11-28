@@ -203,6 +203,75 @@ export function normalizeZonesConfig(rules: RoomRules): ZonesConfig {
   return structuredClone(DEFAULT_ZONES_CONFIG);
 }
 
+export function areZonesAtDefaultValencia(zones: StormZonePhase[]): boolean {
+  const first = zones[0];
+  if (!first) return true;
+  return (
+    distanceMeters(first.lat, first.lng, VALENCIA_CENTER.lat, VALENCIA_CENTER.lng) <=
+    35
+  );
+}
+
+export function recenterZonesToAnchor(
+  zones: StormZonePhase[],
+  anchorLat: number,
+  anchorLng: number
+): StormZonePhase[] {
+  if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLng)) {
+    return zones;
+  }
+  if (zones.length === 0) {
+    return generateRandomZones({
+      anchorLat,
+      anchorLng,
+      count: 4,
+    });
+  }
+  const baseLat = zones[0].lat;
+  const baseLng = zones[0].lng;
+  const dLat = anchorLat - baseLat;
+  const dLng = anchorLng - baseLng;
+  return zones.map((z) => ({
+    ...z,
+    lat: Number((z.lat + dLat).toFixed(6)),
+    lng: Number((z.lng + dLng).toFixed(6)),
+  }));
+}
+
+export function applyAnchorToRulesZones(
+  rules: RoomRules,
+  anchorLat: number,
+  anchorLng: number
+): RoomRules {
+  if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLng)) {
+    return rules;
+  }
+  const normalized = normalizeZonesConfig(rules);
+  if (!areZonesAtDefaultValencia(normalized.zones)) {
+    return rules;
+  }
+  const first = normalized.zones[0];
+  const nextZones =
+    normalized.mode === 'random'
+      ? generateRandomZones({
+          anchorLat,
+          anchorLng,
+          count: normalized.zones.length,
+          initialRadius: first?.radius ?? 900,
+          defaultWaitSec: first?.waitTimeSec ?? 90,
+          defaultShrinkSec: first?.shrinkTimeSec ?? 45,
+        })
+      : recenterZonesToAnchor(normalized.zones, anchorLat, anchorLng);
+
+  return {
+    ...rules,
+    zonesConfig: {
+      ...normalized,
+      zones: nextZones,
+    },
+  };
+}
+
 export function formatDurationSec(totalSeconds: number): string {
   const sec = Math.max(0, Math.round(totalSeconds));
   const mins = Math.floor(sec / 60);
@@ -377,3 +446,72 @@ export function generateExtractionBeacon(
   };
 }
 
+export interface ZoneEdgeIndicatorState {
+  x: number;
+  y: number;
+  angleDeg: number;
+  distanceM: number;
+}
+
+export function computeZoneEdgeIndicator(params: {
+  bounds: { north: number; south: number; east: number; west: number };
+  viewportWidth: number;
+  viewportHeight: number;
+  zoneLat: number;
+  zoneLng: number;
+  zoneRadiusM: number;
+  zoneScreenPoint: { x: number; y: number };
+  padding?: { top: number; right: number; bottom: number; left: number };
+}): ZoneEdgeIndicatorState | null {
+  const {
+    bounds,
+    viewportWidth,
+    viewportHeight,
+    zoneLat,
+    zoneLng,
+    zoneRadiusM,
+    zoneScreenPoint,
+  } = params;
+  if (viewportWidth <= 0 || viewportHeight <= 0) return null;
+
+  const clampedLat = Math.max(bounds.south, Math.min(bounds.north, zoneLat));
+  const clampedLng = Math.max(bounds.west, Math.min(bounds.east, zoneLng));
+  const distToViewportM = distanceMeters(clampedLat, clampedLng, zoneLat, zoneLng);
+
+  if (distToViewportM <= zoneRadiusM) {
+    return null;
+  }
+
+  const pad = params.padding ?? { top: 68, right: 36, bottom: 54, left: 36 };
+  const cx = viewportWidth / 2;
+  const cy = viewportHeight / 2;
+  const dx = zoneScreenPoint.x - cx;
+  const dy = zoneScreenPoint.y - cy;
+
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    return null;
+  }
+
+  const minX = Math.min(cx, pad.left);
+  const maxX = Math.max(cx, viewportWidth - pad.right);
+  const minY = Math.min(cy, pad.top);
+  const maxY = Math.max(cy, viewportHeight - pad.bottom);
+
+  let t = Infinity;
+  if (dx > 0.0001) t = Math.min(t, (maxX - cx) / dx);
+  else if (dx < -0.0001) t = Math.min(t, (minX - cx) / dx);
+  if (dy > 0.0001) t = Math.min(t, (maxY - cy) / dy);
+  else if (dy < -0.0001) t = Math.min(t, (minY - cy) / dy);
+
+  const clampedT = Number.isFinite(t) ? Math.max(0, t) : 0;
+  const x = Math.round(cx + dx * clampedT);
+  const y = Math.round(cy + dy * clampedT);
+  const angleDeg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI + 90);
+
+  return {
+    x,
+    y,
+    angleDeg,
+    distanceM: Math.max(0, Math.round(distToViewportM - zoneRadiusM)),
+  };
+}

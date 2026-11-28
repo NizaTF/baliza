@@ -334,6 +334,7 @@ export const SeekerRouletteOverlay: React.FC<SeekerRouletteOverlayProps> = ({
                         color={p.color}
                         size="md"
                         name={p.name}
+                        photoUrl={playerCosmetics[p.id]?.avatarPhoto}
                         avatarEffectId={playerCosmetics[p.id]?.avatarEffectId}
                         platinumAvatar={playerCosmetics[p.id]?.platinumAvatar}
                       />
@@ -446,6 +447,7 @@ export const SeekerRouletteOverlay: React.FC<SeekerRouletteOverlayProps> = ({
                     color={p.color}
                     size="sm"
                     name={p.name}
+                    photoUrl={playerCosmetics[p.id]?.avatarPhoto}
                     avatarEffectId={playerCosmetics[p.id]?.avatarEffectId}
                     platinumAvatar={playerCosmetics[p.id]?.platinumAvatar}
                   />

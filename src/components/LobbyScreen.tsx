@@ -18,6 +18,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { startBackgroundKeepAlive } from '../lib/backgroundRunner';
+import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
+import { formatLatencyMs, getLatencyColorClass } from '../lib/latency';
 import { getEquippedCosmetics, subscribePreferences } from '../lib/preferences';
 import { isBotPlayerId, subscribeSecretSandbox } from '../lib/soloSandbox';
 import {
@@ -39,6 +41,7 @@ interface LobbyScreenProps {
   profile: PlayerProfile;
   myLocationStatus?: LocationGuardStatus;
   peerLocationStatuses?: Record<string, LocationGuardStatus>;
+  playerLatencies?: Record<string, number>;
   onRecheckLocation?: () => Promise<void>;
   onUpdateProfileInRoom: (nextProfile: PlayerProfile) => Promise<void>;
   onToggleRoomLock: (locked: boolean) => Promise<void>;
@@ -63,6 +66,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   profile,
   myLocationStatus = 'unsupported',
   peerLocationStatuses = {},
+  playerLatencies = {},
   onRecheckLocation,
   onUpdateProfileInRoom,
   onToggleRoomLock,
@@ -335,6 +339,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               const pCosmetics = isSelf
                 ? myEquippedCosmetics
                 : room.rules.playerCosmetics?.[player.id];
+              const pPhoto = isSelf
+                ? sanitizeAvatarPhoto(profile.avatarPhoto)
+                : sanitizeAvatarPhoto(pCosmetics?.avatarPhoto);
 
               return (
                 <li key={player.id} className="py-3 space-y-2">
@@ -345,6 +352,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         color={player.color}
                         size="sm"
                         name={player.name}
+                        photoUrl={pPhoto}
                         avatarEffectId={pCosmetics?.avatarEffectId}
                         platinumAvatar={pCosmetics?.platinumAvatar}
                       />
@@ -363,6 +371,18 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         />
                         <p className="text-xs text-slate-500">
                           {player.is_host ? 'Anfitrión' : 'Jugador'}
+                          {!isBotPlayerId(player.id) &&
+                            typeof playerLatencies[player.id] === 'number' && (
+                              <span
+                                className={`font-mono tabular-nums ${getLatencyColorClass(
+                                  playerLatencies[player.id]
+                                )}`}
+                                title="Latencia de red"
+                              >
+                                {' · '}
+                                {formatLatencyMs(playerLatencies[player.id])}
+                              </span>
+                            )}
                           {locationGuardEnabled && locStatus === 'disabled' && (
                             <span className="text-rose-600"> · Sin GPS</span>
                           )}
@@ -613,7 +633,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         >
           <form
             onSubmit={handleSaveProfileModal}
-            className="w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl space-y-5"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl space-y-5"
           >
             <div className="flex items-center justify-between gap-4">
               <h3

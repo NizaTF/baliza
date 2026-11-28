@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
 import {
   getAvatarEffectDef,
   sanitizePlatinumAvatarCustomization,
@@ -12,6 +13,7 @@ interface PlayerAvatarProps {
   size?: 'sm' | 'md' | 'lg';
   name?: string;
   eliminated?: boolean;
+  photoUrl?: string;
   avatarEffectId?: string;
   platinumAvatar?: PlatinumAvatarCustomization;
 }
@@ -49,9 +51,17 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   size = 'md',
   name,
   eliminated = false,
+  photoUrl,
   avatarEffectId,
   platinumAvatar,
 }) => {
+  const safePhoto = sanitizeAvatarPhoto(photoUrl);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [safePhoto]);
+
   if (eliminated) {
     return (
       <div
@@ -421,12 +431,22 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       {renderPresetEffectLayers()}
       {renderPlatinumLayers()}
       <div
-        className="relative z-[1] flex h-full w-full items-center justify-center rounded-full border-2 bg-slate-50"
+        className="relative z-[1] flex h-full w-full items-center justify-center overflow-hidden rounded-full border-2 bg-slate-50"
         style={{ borderColor: platCfg ? platCfg.primaryColor : color }}
       >
-        <span role="img" aria-hidden="true">
-          {emoji}
-        </span>
+        {safePhoto && !imgFailed ? (
+          <img
+            src={safePhoto}
+            alt={name ? `Foto de ${name}` : 'Foto de perfil'}
+            className="h-full w-full object-cover"
+            draggable={false}
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <span role="img" aria-hidden="true">
+            {emoji}
+          </span>
+        )}
       </div>
     </div>
   );

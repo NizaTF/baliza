@@ -9,6 +9,7 @@ import {
   PlayerCosmetics,
 } from '../types/game';
 import { ACHIEVEMENT_CATALOG } from './achievements';
+import { sanitizeAvatarPhoto } from './avatarPhoto';
 import { sanitizeHexColor } from './storage';
 
 export type CosmeticKind = 'nameEffect' | 'avatarEffect';
@@ -495,6 +496,10 @@ export function sanitizeEquippedCosmetics(
     if (raw.avatarEffectId === 'avatar_platino') {
       clean.platinumAvatar = sanitizePlatinumAvatarCustomization(raw.platinumAvatar);
     }
+  }
+  const cleanPhoto = sanitizeAvatarPhoto(raw?.avatarPhoto);
+  if (cleanPhoto) {
+    clean.avatarPhoto = cleanPhoto;
   }
   return clean;
 }

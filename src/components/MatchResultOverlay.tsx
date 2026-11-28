@@ -940,6 +940,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
               activeZones={activeZones}
               extractionBeacon={extractionBeacon}
               matchDurationSec={matchDurationSec}
+              playerCosmetics={playerCosmetics}
             />
           ) : (
             <>
@@ -1015,6 +1016,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                               size="sm"
                               name={p.name}
                               eliminated={Boolean(caught)}
+                              photoUrl={pCosmetics?.avatarPhoto}
                               avatarEffectId={pCosmetics?.avatarEffectId}
                               platinumAvatar={pCosmetics?.platinumAvatar}
                             />
@@ -1088,6 +1090,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                               size="sm"
                               name={p.name}
                               eliminated={Boolean(seekerCaught)}
+                              photoUrl={pCosmetics?.avatarPhoto}
                               avatarEffectId={pCosmetics?.avatarEffectId}
                               platinumAvatar={pCosmetics?.platinumAvatar}
                             />

@@ -230,6 +230,7 @@ export const PlatinumCustomizer: React.FC<PlatinumCustomizerProps> = ({
                 color={profile.color}
                 size="md"
                 name={profile.name || 'Jugador'}
+                photoUrl={profile.avatarPhoto}
                 avatarEffectId="avatar_platino"
                 platinumAvatar={avatarCfg}
               />
@@ -251,6 +252,7 @@ export const PlatinumCustomizer: React.FC<PlatinumCustomizerProps> = ({
                 color={profile.color}
                 size="md"
                 name={profile.name || 'Jugador'}
+                photoUrl={profile.avatarPhoto}
                 avatarEffectId="avatar_platino"
                 platinumAvatar={avatarCfg}
               />

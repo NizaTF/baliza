@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Settings } from 'lucide-react';
 import { AchievementsModal } from './components/AchievementsModal';
-import { DebugUnlockModal } from './components/DebugUnlockModal';
 import { HomeScreen } from './components/HomeScreen';
 import { KickedOverlay } from './components/KickedOverlay';
 import { LobbyScreen } from './components/LobbyScreen';
@@ -43,14 +42,12 @@ import {
 import {
   playPixelUiClick,
   playPlayerKickedSting,
-  playSecretUnlockChime,
   playSeekerCountdownBeep,
   unlockRetroAudio,
 } from './lib/retroAudio';
 import {
   isSecretSandboxUnlocked,
   setForceLocalSandboxEnabled,
-  setSecretSandboxUnlocked,
   subscribeSecretSandbox,
 } from './lib/soloSandbox';
 import {
@@ -62,6 +59,7 @@ import {
   syncDebugCosmeticsOnToggle,
   triggerHaptic,
 } from './lib/preferences';
+import { sanitizeAvatarPhoto } from './lib/avatarPhoto';
 import { hydrateFromIndexedDbFallback } from './lib/safeStorage';
 import {
   getPlayerId,
@@ -76,6 +74,13 @@ import {
 } from './lib/storage';
 import { supabaseConfigError } from './lib/supabaseClient';
 import {
+  getLastKnownGpsPos,
+  getReliableCurrentPosition,
+  isGeolocationSupported,
+} from './lib/geolocation';
+import {
+  applyAnchorToRulesZones,
+  areZonesAtDefaultValencia,
   generateExtractionBeacon,
   generateRandomZones,
   normalizeZonesConfig,
@@ -96,6 +101,45 @@ import {
 } from './types/game';
 
 type AppView = 'home' | 'host_rules' | 'lobby';
+
+function buildSyncablePlayerCosmetics(prof: PlayerProfile): PlayerCosmetics {
+  const equipped = getEquippedCosmetics();
+  const safePhoto = sanitizeAvatarPhoto(prof.avatarPhoto);
+  return safePhoto ? { ...equipped, avatarPhoto: safePhoto } : equipped;
+}
+
+async function resolveAdminZoneAnchor(
+  maxWaitMs = 2600
+): Promise<{ lat: number; lng: number } | null> {
+  const cached = getLastKnownGpsPos(10 * 60 * 1000);
+  if (cached) {
+    return { lat: cached.lat, lng: cached.lng };
+  }
+  if (!isGeolocationSupported()) {
+    return null;
+  }
+  try {
+    const pos = await Promise.race<GeolocationPosition | null>([
+      getReliableCurrentPosition({
+        highAccuracyTimeoutMs: Math.min(2200, maxWaitMs),
+        fallbackTimeoutMs: Math.min(2600, maxWaitMs),
+        maximumAgeMs: 60000,
+      }),
+      new Promise<null>((resolve) =>
+        window.setTimeout(() => resolve(null), maxWaitMs)
+      ),
+    ]);
+    if (pos) {
+      return {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+      };
+    }
+  } catch {
+    // Fallback a centro por defecto si el navegador niega o falla el GPS
+  }
+  return null;
+}
 
 function assignInitialContracts(
   roles: Record<string, PlayerRole>,
@@ -130,6 +174,9 @@ export default function App() {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [playerLatencies, setPlayerLatencies] = useState<
+    Record<string, number>
+  >({});
   const [myLocationStatus, setMyLocationStatus] =
     useState<LocationGuardStatus>('unsupported');
   const [peerLocationStatuses, setPeerLocationStatuses] = useState<
@@ -151,12 +198,6 @@ export default function App() {
   const [sandboxUnlocked, setSandboxUnlocked] = useState<boolean>(() =>
     isSecretSandboxUnlocked()
   );
-  const [showDebugModal, setShowDebugModal] = useState(false);
-
-  const logoTapRef = useRef<{ count: number; lastMs: number }>({
-    count: 0,
-    lastMs: 0,
-  });
   const leavingSelfRef = useRef(false);
   const kickedHandledRef = useRef(false);
   const membershipVerifyInFlightRef = useRef(false);
@@ -207,6 +248,14 @@ export default function App() {
     },
     []
   );
+
+  useEffect(() => {
+    if (!globalNotice) return;
+    const timer = window.setTimeout(() => {
+      setGlobalNotice(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [globalNotice]);
 
   const triggerKickedOut = useCallback(() => {
     if (leavingSelfRef.current || kickedHandledRef.current) return;
@@ -284,14 +333,14 @@ export default function App() {
     };
   }, []);
 
-  // Sincronizar cosméticos equipados con la sala activa cuando cambien en Ajustes
+  // Sincronizar cosméticos y foto equipados con la sala activa cuando cambien
   const lastSyncedCosmeticsRef = useRef<string>('');
   useEffect(() => {
     if (!room?.id) return;
     const activeRoomId = room.id;
 
     const pushCosmeticsIfNeeded = async () => {
-      const equipped = getEquippedCosmetics();
+      const equipped = buildSyncablePlayerCosmetics(profile);
       const signature = `${activeRoomId}:${playerId}:${JSON.stringify(equipped)}`;
       if (lastSyncedCosmeticsRef.current === signature) return;
       lastSyncedCosmeticsRef.current = signature;
@@ -328,7 +377,7 @@ export default function App() {
       unsubPrefs();
       unsubSandbox();
     };
-  }, [room?.id, playerId]);
+  }, [room?.id, playerId, profile.avatarPhoto]);
 
   // Sonido clic pixelado al interactuar con elementos UI (botones, pestañas, interruptores)
   useEffect(() => {
@@ -566,14 +615,92 @@ export default function App() {
 
   const isHost = Boolean(room && room.host_id === playerId);
   const isMatchActive = Boolean(room && room.rules?.matchState?.active);
+  const autoAnchoredRoomRef = useRef<string | null>(null);
+
+  // Si la sala aún usa la zona por defecto (Valencia), anclarla automáticamente a la ubicación del admin
+  useEffect(() => {
+    if (!isHost || !room?.id || room.status !== 'lobby' || isMatchActive) return;
+    if (autoAnchoredRoomRef.current === room.id) return;
+
+    const currentZones = normalizeZonesConfig(room.rules).zones;
+    if (!areZonesAtDefaultValencia(currentZones)) {
+      autoAnchoredRoomRef.current = room.id;
+      return;
+    }
+
+    let cancelled = false;
+    autoAnchoredRoomRef.current = room.id;
+    const targetRoomId = room.id;
+
+    const anchorRoom = async () => {
+      const cached = getLastKnownGpsPos(10 * 60 * 1000);
+      let coords: { lat: number; lng: number } | null = cached
+        ? { lat: cached.lat, lng: cached.lng }
+        : null;
+
+      if (!coords && isGeolocationSupported()) {
+        try {
+          const pos = await getReliableCurrentPosition({
+            highAccuracyTimeoutMs: 5000,
+            fallbackTimeoutMs: 7000,
+            maximumAgeMs: 30000,
+          });
+          coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        } catch {
+          coords = null;
+        }
+      }
+
+      if (cancelled || !coords) return;
+
+      try {
+        const latest = await fetchRoomState(targetRoomId);
+        const latestRoom = latest?.room;
+        if (
+          cancelled ||
+          !latestRoom ||
+          latestRoom.status !== 'lobby' ||
+          latestRoom.rules.matchState?.active
+        ) {
+          return;
+        }
+        const latestZones = normalizeZonesConfig(latestRoom.rules).zones;
+        if (!areZonesAtDefaultValencia(latestZones)) return;
+
+        const anchoredRules = applyAnchorToRulesZones(
+          latestRoom.rules,
+          coords.lat,
+          coords.lng
+        );
+        const updated = await updateRoomRules(targetRoomId, anchoredRules);
+        if (!cancelled) {
+          setRoom((prev) => (prev && prev.id === targetRoomId ? updated : prev));
+        }
+      } catch {
+        // Se reintentará al abrir el editor o al iniciar la partida
+      }
+    };
+
+    void anchorRoom();
+    return () => {
+      cancelled = true;
+    };
+  }, [isHost, room?.id, room?.status, room?.rules, isMatchActive]);
 
   // Sincronizar reloj con el anfitrión desde que entra en la sala para que todas las pantallas arranquen a la vez
   useEffect(() => {
     if (!room?.id) {
       setClockOffsetMs(0);
+      setPlayerLatencies({});
       return;
     }
-    return subscribeToRoomClockSync(room.id, playerId, isHost, setClockOffsetMs);
+    return subscribeToRoomClockSync(
+      room.id,
+      playerId,
+      isHost,
+      setClockOffsetMs,
+      setPlayerLatencies
+    );
   }, [room?.id, playerId, isHost, reconnectKey]);
 
   // Monitor local del permiso y disponibilidad de ubicación GPS al estar en una sala
@@ -704,21 +831,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const isCombo =
-        (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') ||
-        (e.altKey && e.key.toLowerCase() === 't');
-      if (!isCombo) return;
-      e.preventDefault();
-      unlockRetroAudio();
-      playPixelUiClick('toggle');
-      setShowDebugModal(true);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  useEffect(() => {
     return () => {
       if (countdownTimerRef.current) {
         window.clearTimeout(countdownTimerRef.current);
@@ -789,8 +901,8 @@ export default function App() {
     leavingSelfRef.current = false;
     kickedHandledRef.current = false;
     try {
-      const equipped = getEquippedCosmetics();
-      const baseRules = presetRules
+      const equipped = buildSyncablePlayerCosmetics(profile);
+      const rawBaseRules = presetRules
         ? {
             ...structuredClone(presetRules),
             matchState: null,
@@ -798,8 +910,12 @@ export default function App() {
             roomLocked: false,
           }
         : structuredClone(DEFAULT_RULES);
+      const adminAnchor = await resolveAdminZoneAnchor(2600);
+      const anchoredBaseRules = adminAnchor
+        ? applyAnchorToRulesZones(rawBaseRules, adminAnchor.lat, adminAnchor.lng)
+        : rawBaseRules;
       const initialRules: RoomRules = {
-        ...baseRules,
+        ...anchoredBaseRules,
         playerCosmetics: {
           [playerId]: equipped,
         },
@@ -838,7 +954,7 @@ export default function App() {
     kickedHandledRef.current = false;
     try {
       const result = await joinRoom(code, profile, playerId);
-      const equipped = getEquippedCosmetics();
+      const equipped = buildSyncablePlayerCosmetics(profile);
       const mergedCosmetics: Record<string, PlayerCosmetics> = {
         ...(result.room.rules.playerCosmetics || {}),
         [result.player.id]: equipped,
@@ -1009,7 +1125,19 @@ export default function App() {
             seekerOrder.length * ROULETTE_ROUND_MS + ROULETTE_FINAL_MS;
         }
 
-        const normalizedZones = normalizeZonesConfig(latestRoom.rules);
+        let effectiveRules = latestRoom.rules;
+        let normalizedZones = normalizeZonesConfig(effectiveRules);
+        if (areZonesAtDefaultValencia(normalizedZones.zones)) {
+          const anchor = await resolveAdminZoneAnchor(2000);
+          if (anchor) {
+            effectiveRules = applyAnchorToRulesZones(
+              effectiveRules,
+              anchor.lat,
+              anchor.lng
+            );
+            normalizedZones = normalizeZonesConfig(effectiveRules);
+          }
+        }
         const first = normalizedZones.zones[0];
         const activeZones =
           normalizedZones.mode === 'random'
@@ -1023,25 +1151,25 @@ export default function App() {
               })
             : normalizedZones.zones;
 
-        const hideTimeSec = latestRoom.rules.hideTimeSec ?? 30;
-        const beaconVictoryEnabled = latestRoom.rules.beaconVictoryEnabled ?? true;
-        const beaconRadiusM = latestRoom.rules.modifiers?.beaconRadiusM ?? 25;
+        const hideTimeSec = effectiveRules.hideTimeSec ?? 30;
+        const beaconVictoryEnabled = effectiveRules.beaconVictoryEnabled ?? true;
+        const beaconRadiusM = effectiveRules.modifiers?.beaconRadiusM ?? 25;
         const extractionBeacon = beaconVictoryEnabled
           ? generateExtractionBeacon(
               activeZones,
-              latestRoom.rules.roundDuration || 30,
+              effectiveRules.roundDuration || 30,
               beaconRadiusM
             )
           : null;
 
         void startBackgroundKeepAlive();
 
-        const contractTargets = latestRoom.rules.modifiers?.contractHuntEnabled
+        const contractTargets = effectiveRules.modifiers?.contractHuntEnabled
           ? assignInitialContracts(roles, activePlayers)
           : {};
 
         const nextRules: RoomRules = {
-          ...latestRoom.rules,
+          ...effectiveRules,
           lobbyCountdown: null,
           matchState: {
             active: true,
@@ -1669,7 +1797,19 @@ export default function App() {
         });
       }
 
-      const normalizedZones = normalizeZonesConfig(latestRoom.rules);
+      let effectiveRules = latestRoom.rules;
+      let normalizedZones = normalizeZonesConfig(effectiveRules);
+      if (areZonesAtDefaultValencia(normalizedZones.zones)) {
+        const anchor = await resolveAdminZoneAnchor(2000);
+        if (anchor) {
+          effectiveRules = applyAnchorToRulesZones(
+            effectiveRules,
+            anchor.lat,
+            anchor.lng
+          );
+          normalizedZones = normalizeZonesConfig(effectiveRules);
+        }
+      }
       const first = normalizedZones.zones[0];
       const activeZones =
         normalizedZones.mode === 'random'
@@ -1683,23 +1823,23 @@ export default function App() {
             })
           : normalizedZones.zones;
 
-      const hideTimeSec = latestRoom.rules.hideTimeSec ?? 15;
-      const beaconVictoryEnabled = latestRoom.rules.beaconVictoryEnabled ?? true;
-      const beaconRadiusM = latestRoom.rules.modifiers?.beaconRadiusM ?? 25;
+      const hideTimeSec = effectiveRules.hideTimeSec ?? 15;
+      const beaconVictoryEnabled = effectiveRules.beaconVictoryEnabled ?? true;
+      const beaconRadiusM = effectiveRules.modifiers?.beaconRadiusM ?? 25;
       const extractionBeacon = beaconVictoryEnabled
         ? generateExtractionBeacon(
             activeZones,
-            latestRoom.rules.roundDuration || 8,
+            effectiveRules.roundDuration || 8,
             beaconRadiusM
           )
         : null;
 
-      const contractTargets = latestRoom.rules.modifiers?.contractHuntEnabled
+      const contractTargets = effectiveRules.modifiers?.contractHuntEnabled
         ? assignInitialContracts(roles, activePlayers)
         : {};
 
       const nextRules: RoomRules = {
-        ...latestRoom.rules,
+        ...effectiveRules,
         lobbyCountdown: null,
         matchState: {
           active: true,
@@ -1749,10 +1889,10 @@ export default function App() {
     setForceLocalSandboxEnabled(true);
 
     try {
-      const sandboxRules: RoomRules = {
+      const rawSandboxRules: RoomRules = {
         ...structuredClone(DEFAULT_RULES),
         playerCosmetics: {
-          [playerId]: getEquippedCosmetics(),
+          [playerId]: buildSyncablePlayerCosmetics(profile),
         },
         roundDuration: 8,
         hideTimeSec: 8,
@@ -1773,6 +1913,10 @@ export default function App() {
           testJoystickDefaultSpeed: 'run',
         },
       };
+      const sandboxAnchor = await resolveAdminZoneAnchor(2200);
+      const sandboxRules = sandboxAnchor
+        ? applyAnchorToRulesZones(rawSandboxRules, sandboxAnchor.lat, sandboxAnchor.lng)
+        : rawSandboxRules;
 
       const { room: createdRoom, player } = await createRoom(
         profile,
@@ -2011,6 +2155,7 @@ export default function App() {
           players={players}
           currentPlayerId={playerId}
           clockOffsetMs={clockOffsetMs}
+          playerLatencies={playerLatencies}
           myLocationStatus={myLocationStatus}
           peerLocationStatuses={peerLocationStatuses}
           onRecheckLocation={handleRecheckLocation}
@@ -2041,21 +2186,6 @@ export default function App() {
   }
 
   const handleHeaderBrandClick = () => {
-    const now = Date.now();
-    if (now - logoTapRef.current.lastMs > 2200) {
-      logoTapRef.current.count = 0;
-    }
-    logoTapRef.current.count += 1;
-    logoTapRef.current.lastMs = now;
-
-    if (logoTapRef.current.count >= 5) {
-      logoTapRef.current.count = 0;
-      unlockRetroAudio();
-      playPixelUiClick('toggle');
-      setShowDebugModal(true);
-      return;
-    }
-
     setShowSettings(false);
     if (room) {
       setView('lobby');
@@ -2135,12 +2265,17 @@ export default function App() {
         {globalNotice && !showSettings && (
           <div
             role="status"
-            className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950"
+            onClick={() => setGlobalNotice(null)}
+            title="Pulsa para cerrar"
+            className="mb-6 flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950 transition-opacity hover:opacity-90"
           >
             <span>{globalNotice}</span>
             <button
               type="button"
-              onClick={() => setGlobalNotice(null)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setGlobalNotice(null);
+              }}
               className="text-xs font-semibold text-amber-900 hover:underline shrink-0"
             >
               Cerrar
@@ -2196,6 +2331,7 @@ export default function App() {
                 profile={profile}
                 myLocationStatus={myLocationStatus}
                 peerLocationStatuses={peerLocationStatuses}
+                playerLatencies={playerLatencies}
                 onRecheckLocation={handleRecheckLocation}
                 onUpdateProfileInRoom={handleUpdateProfileInRoom}
                 onToggleRoomLock={handleToggleRoomLock}
@@ -2237,26 +2373,6 @@ export default function App() {
       )}
       {showAchievements && (
         <AchievementsModal onClose={() => setShowAchievements(false)} />
-      )}
-      {showDebugModal && (
-        <DebugUnlockModal
-          isCurrentlyUnlocked={sandboxUnlocked}
-          onConfirmActivate={() => {
-            setSecretSandboxUnlocked(true);
-            syncDebugCosmeticsOnToggle(true);
-            unlockRetroAudio();
-            playSecretUnlockChime();
-            setGlobalNotice('🧪 Modo Debug activado (Solo · Sin DB · Cosméticos guardados).');
-            setShowDebugModal(false);
-          }}
-          onConfirmDeactivate={() => {
-            setSecretSandboxUnlocked(false);
-            syncDebugCosmeticsOnToggle(false);
-            setGlobalNotice(null);
-            setShowDebugModal(false);
-          }}
-          onClose={() => setShowDebugModal(false)}
-        />
       )}
     </div>
   );
