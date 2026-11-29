@@ -1,17 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
-import { LogIn, MessageSquare, Send, Shield, Eye, X } from 'lucide-react';
+import { MessageSquare, Send, Shield, Eye, X } from 'lucide-react';
 import {
   CHAT_TEXT_MAX_LENGTH,
   ChatChannel,
   RoomChatMessage,
   sendRoomChatMessage,
-  signInWithGoogleForChat,
-  subscribeChatAuth,
   subscribeRoomChatMessages,
 } from '../lib/firebase';
 import { triggerHaptic } from '../lib/preferences';
-import { playPixelUiClick } from '../lib/retroAudio';
+import { playChatMessageSound, playPixelUiClick } from '../lib/retroAudio';
 import { isForceLocalSandboxEnabled } from '../lib/soloSandbox';
 import {
   canReadChatMessage,
@@ -74,25 +71,15 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
     () => getSpectatorChatRules({ isSpectator, matchEnded, myRole }),
     [isSpectator, matchEnded, myRole]
   );
-  const [authUser, setAuthUser] = useState<User | null>(null);
   const [messages, setMessages] = useState<RoomChatMessage[]>([]);
   const [channel, setChannel] = useState<ChatChannel>(chatRules.defaultChannel);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [seenCount, setSeenCount] = useState(0);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const isSandboxLocal = isForceLocalSandboxEnabled() || sandboxUnlocked;
-
-  useEffect(() => {
-    const unsub = subscribeChatAuth((user) => {
-      setAuthUser(user);
-      setChatError(null);
-    });
-    return unsub;
-  }, []);
 
   useEffect(() => {
     const unsub = subscribeRoomChatMessages(
@@ -101,17 +88,13 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
         setMessages(nextMessages);
         setChatError(null);
       },
-      (err) => {
-        setChatError(
-          err.message.includes('PERMISSION_DENIED')
-            ? 'Inicia sesión con una cuenta de Google verificada para leer el chat.'
-            : 'No se pudo sincronizar el chat en este momento.'
-        );
+      () => {
+        setChatError('No se pudo sincronizar el chat en este momento.');
       },
       { forceLocal: isSandboxLocal }
     );
     return unsub;
-  }, [roomId, authUser?.uid, isSandboxLocal]);
+  }, [roomId, isSandboxLocal]);
 
   useEffect(() => {
     if (chatRules.lockedToSpectatorsOnly) {
@@ -127,6 +110,27 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
     );
   }, [messages, isSpectator, matchEnded, myRole]);
 
+  const seenMsgIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    const visibleIds = visibleMessages.map((m) => m.id);
+    if (seenMsgIdsRef.current === null) {
+      seenMsgIdsRef.current = new Set(visibleIds);
+      return;
+    }
+    const newlyArrived = visibleMessages.filter(
+      (m) => !seenMsgIdsRef.current!.has(m.id)
+    );
+    seenMsgIdsRef.current = new Set(visibleIds);
+    const incomingFromOthers = newlyArrived.filter(
+      (m) => m.senderPlayerId !== currentPlayerId
+    );
+    if (incomingFromOthers.length > 0) {
+      const latest = incomingFromOthers[incomingFromOthers.length - 1];
+      playChatMessageSound(latest.channel);
+    }
+  }, [visibleMessages, currentPlayerId]);
+
   useEffect(() => {
     if (isOpen) {
       setSeenCount(visibleMessages.length);
@@ -139,19 +143,6 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
       onUnreadCountChange?.(unread);
     }
   }, [isOpen, visibleMessages.length, seenCount, onUnreadCountChange]);
-
-  const handleGoogleConnect = async () => {
-    setSigningIn(true);
-    setChatError(null);
-    try {
-      await signInWithGoogleForChat();
-      playPixelUiClick();
-    } catch {
-      setChatError('No se pudo completar el acceso con Google.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
 
   const handleSend = async (rawText: string) => {
     const trimmed = rawText.trim();
@@ -188,7 +179,6 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const canWrite = isSandboxLocal || Boolean(authUser);
   const quickPhrases = chatRules.lockedToSpectatorsOnly
     ? QUICK_PHRASES_SPECTATOR
     : myRole === 'seeker'
@@ -215,7 +205,7 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 truncate">
                 Sala {roomCode} ·{' '}
-                {isSandboxLocal ? 'Modo pruebas local' : 'Sincronizado con Firebase'}
+                {isSandboxLocal ? 'Modo pruebas local' : 'Chat en vivo sin registro'}
               </p>
             </div>
           </div>
@@ -279,35 +269,10 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
 
         {/* Cuerpo de mensajes */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
-          {!canWrite ? (
-            <div className="flex h-full flex-col items-center justify-center text-center px-4 space-y-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-700">
-                <LogIn className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-slate-900">
-                  Conecta tu cuenta para usar el chat en vivo
-                </p>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Los mensajes se guardan en tiempo real con Firebase para toda tu sala.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={() => void handleGoogleConnect()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <LogIn className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {signingIn ? 'Conectando...' : 'Conectar con Google'}
-                </span>
-              </button>
-            </div>
-          ) : visibleMessages.length === 0 ? (
+          {visibleMessages.length === 0 ? (
             <div className="flex h-full items-center justify-center text-center px-6">
               <p className="text-xs text-slate-500">
-                Todavía no hay mensajes. Envía una señal rápida o escribe abajo.
+                Todavía no hay mensajes. Envía una señal rápida o escribe abajo sin iniciar sesión.
               </p>
             </div>
           ) : (
@@ -377,54 +342,52 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
         )}
 
         {/* Mensajes rápidos y campo de texto */}
-        {canWrite && (
-          <div className="border-t border-slate-100 bg-slate-50/70 p-3 space-y-2 pb-safe shrink-0">
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {quickPhrases.map((phrase) => (
-                <button
-                  key={phrase}
-                  type="button"
-                  disabled={sending}
-                  onClick={() => void handleSend(phrase)}
-                  className="min-h-[30px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
-                >
-                  {phrase}
-                </button>
-              ))}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSend(text);
-              }}
-              className="flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={text}
-                maxLength={CHAT_TEXT_MAX_LENGTH}
-                placeholder={
-                  chatRules.lockedToSpectatorsOnly
-                    ? 'Habla solo con otros espectadores...'
-                    : channel === 'team'
-                    ? 'Mensaje privado a tu bando...'
-                    : 'Mensaje corto para la sala...'
-                }
-                onChange={(e) => setText(e.target.value)}
-                className="h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
-              />
+        <div className="border-t border-slate-100 bg-slate-50/70 p-3 space-y-2 pb-safe shrink-0">
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {quickPhrases.map((phrase) => (
               <button
-                type="submit"
-                disabled={sending || text.trim().length === 0}
-                aria-label="Enviar mensaje"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-45"
+                key={phrase}
+                type="button"
+                disabled={sending}
+                onClick={() => void handleSend(phrase)}
+                className="min-h-[30px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
               >
-                <Send className="h-4 w-4" aria-hidden="true" />
+                {phrase}
               </button>
-            </form>
+            ))}
           </div>
-        )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend(text);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={text}
+              maxLength={CHAT_TEXT_MAX_LENGTH}
+              placeholder={
+                chatRules.lockedToSpectatorsOnly
+                  ? 'Habla solo con otros espectadores...'
+                  : channel === 'team'
+                  ? 'Mensaje privado a tu bando...'
+                  : 'Mensaje corto para la sala...'
+              }
+              onChange={(e) => setText(e.target.value)}
+              className="h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sending || text.trim().length === 0}
+              aria-label="Enviar mensaje"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-45"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );

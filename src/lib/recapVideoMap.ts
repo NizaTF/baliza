@@ -283,3 +283,64 @@ export async function renderStaticBaseMapCanvas(params: {
 
   return { canvas: baseCanvas, loadedTiles, totalTiles: tiles.length };
 }
+
+/**
+ * Recorta y dibuja la región correspondiente de un mapa base maestro sobre un viewport dinámico
+ * (soporta paneo/zoom en cámara de seguimiento sin volver a descargar tiles ni contaminar el canvas).
+ */
+export function drawBaseMapSlice(
+  ctx: CanvasRenderingContext2D,
+  masterCanvas: HTMLCanvasElement,
+  masterViewport: MercatorViewport,
+  frameViewport: MercatorViewport
+): void {
+  const { rect } = frameViewport;
+  ctx.fillStyle = '#090F1A';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+  const mCx = masterViewport.rect.left + masterViewport.rect.width / 2;
+  const mCy = masterViewport.rect.top + masterViewport.rect.height / 2;
+
+  const halfWx = rect.width / 2 / frameViewport.pixelsPerWorld;
+  const halfWy = rect.height / 2 / frameViewport.pixelsPerWorld;
+
+  const wxLeft = frameViewport.centerWx - halfWx;
+  const wxRight = frameViewport.centerWx + halfWx;
+  const wyTop = frameViewport.centerWy - halfWy;
+  const wyBottom = frameViewport.centerWy + halfWy;
+
+  const rawSx = mCx + (wxLeft - masterViewport.centerWx) * masterViewport.pixelsPerWorld;
+  const rawSy = mCy + (wyTop - masterViewport.centerWy) * masterViewport.pixelsPerWorld;
+  const rawSw = (wxRight - wxLeft) * masterViewport.pixelsPerWorld;
+  const rawSh = (wyBottom - wyTop) * masterViewport.pixelsPerWorld;
+
+  if (rawSw <= 0 || rawSh <= 0) return;
+
+  const clampedSx = Math.max(0, rawSx);
+  const clampedSy = Math.max(0, rawSy);
+  const clampedEx = Math.min(masterCanvas.width, rawSx + rawSw);
+  const clampedEy = Math.min(masterCanvas.height, rawSy + rawSh);
+  const clampedSw = clampedEx - clampedSx;
+  const clampedSh = clampedEy - clampedSy;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.left, rect.top, rect.width, rect.height);
+  ctx.clip();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
+
+  if (clampedSw > 0.5 && clampedSh > 0.5) {
+    const scaleX = rect.width / rawSw;
+    const scaleY = rect.height / rawSh;
+    const dx = rect.left + (clampedSx - rawSx) * scaleX;
+    const dy = rect.top + (clampedSy - rawSy) * scaleY;
+    const dw = clampedSw * scaleX;
+    const dh = clampedSh * scaleY;
+    ctx.drawImage(masterCanvas, clampedSx, clampedSy, clampedSw, clampedSh, dx, dy, dw, dh);
+  }
+
+  ctx.restore();
+}
+

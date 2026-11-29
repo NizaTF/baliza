@@ -51,15 +51,24 @@ export interface InfectedRecord {
 
 export interface PhotoSubmissionRecord {
   at: string;
-  status: 'accepted' | 'rejected';
+  status: 'submitted' | 'accepted' | 'rejected';
+}
+
+export interface PhotoProofRecord {
+  dataUrl: string;
+  at: string;
+  playerName?: string;
 }
 
 export interface PhotoChallengeState {
   id: string;
   startedAt: string;
   expiresAt: string;
+  reviewExpiresAt?: string;
   windowSec: number;
+  reviewExtraSec?: number;
   completedBy: Record<string, PhotoSubmissionRecord>;
+  proofs?: Record<string, PhotoProofRecord>;
 }
 
 export interface MatchPathPoint {
@@ -162,6 +171,11 @@ export interface PlayerLocationPayload {
   locationDisabled?: boolean;
   isStill?: boolean;
   campExposed?: boolean;
+  batteryLevel?: number;
+  batteryCharging?: boolean;
+  phoneOff?: boolean;
+  speedMps?: number;
+  crouching?: boolean;
 }
 
 export type PlatinumNameFillMode = 'solid' | 'gradient2' | 'gradient3' | 'prism';
@@ -229,6 +243,7 @@ export interface RoomRules {
   hints: boolean;
   hidersCanSeeSeekers?: boolean;
   seekersCanSeeHiders?: boolean;
+  hidersCanSeeHiders?: boolean;
   stormGraceSec?: number;
   hideTimeSec?: number;
   timeVictoryEnabled?: boolean;
@@ -335,6 +350,7 @@ export const DEFAULT_RULES: RoomRules = {
   hints: false,
   hidersCanSeeSeekers: false,
   seekersCanSeeHiders: false,
+  hidersCanSeeHiders: false,
   stormGraceSec: 30,
   hideTimeSec: 30,
   timeVictoryEnabled: true,
@@ -361,14 +377,14 @@ export const DEFAULT_RULES: RoomRules = {
     hunterPhotoWindowSec: 60,
     hunterPhotoDelaySec: 15,
     fogEnabled: false,
-    fogRadiusM: 25,
+    fogRadiusM: 75,
     radarEnabled: false,
     radarIntervalSec: 20,
     radarRangeM: 300,
     trailEnabled: false,
     trailDurationSec: 90,
     stealthStillEnabled: false,
-    stealthStillDelaySec: 10,
+    stealthStillDelaySec: 4,
     antiCampEnabled: false,
     antiCampEliminate: false,
     antiCampLimitSec: 45,
@@ -382,7 +398,7 @@ export const DEFAULT_RULES: RoomRules = {
     contractHuntEnabled: false,
     abilitiesEnabled: true,
     abilitiesPerPlayer: 2,
-    testJoystickEnabled: true,
+    testJoystickEnabled: false,
     testJoystickDefaultSpeed: 'run',
   },
 };

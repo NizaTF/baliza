@@ -115,12 +115,14 @@ export const PlayerCosmeticName: React.FC<PlayerCosmeticNameProps> = ({
   return (
     <div className="min-w-0 flex flex-wrap items-center gap-1.5">
       <span
-        className={`truncate ${
+        className={`${
           eliminated
-            ? 'line-through text-slate-400 text-sm font-semibold'
+            ? 'truncate line-through text-slate-400 text-sm font-semibold'
             : nameEffectDef
-            ? `${cleanBaseClass} ${isPlatinum ? platinumClass : nameEffectDef.className}`
-            : className
+            ? `inline-block max-w-full overflow-hidden text-ellipsis whitespace-nowrap align-bottom ${cleanBaseClass} ${
+                isPlatinum ? platinumClass : nameEffectDef.className
+              }`
+            : `truncate ${className}`
         }`}
         style={!eliminated && isPlatinum ? platinumStyle : undefined}
       >

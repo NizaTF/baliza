@@ -425,7 +425,8 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
 
   return (
     <div
-      className={`relative inline-flex shrink-0 items-center justify-center select-none ${SIZE_CLASSES[size]} ${wrapperFloatClass}`}
+      className={`relative isolate inline-flex shrink-0 items-center justify-center select-none ${SIZE_CLASSES[size]} ${wrapperFloatClass}`}
+      style={{ transform: 'translateZ(0)' }}
       aria-label={name ? `Avatar de ${name}` : 'Avatar de jugador'}
     >
       {renderPresetEffectLayers()}

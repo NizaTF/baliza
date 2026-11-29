@@ -1,6 +1,7 @@
 import { loadPreferences } from './preferences';
 
 let sharedCtx: AudioContext | null = null;
+let sharedOutBus: GainNode | null = null;
 let lastClickTs = 0;
 
 function getAudioScale(kind: 'music' | 'sfx'): number {
@@ -20,8 +21,36 @@ function getAudioContext(): AudioContext | null {
   if (!AudioCtx) return null;
   if (!sharedCtx || sharedCtx.state === 'closed') {
     sharedCtx = new AudioCtx();
+    sharedOutBus = null;
   }
   return sharedCtx;
+}
+
+/**
+ * Bus maestro compartido con compresor/limitador para subir notablemente el volumen
+ * general de sonidos y música en altavoces móviles sin distorsión ni clipping.
+ */
+function getRetroOutput(ctx: AudioContext): AudioNode {
+  if (!sharedOutBus || sharedOutBus.context !== ctx) {
+    const preGain = ctx.createGain();
+    preGain.gain.value = 1.95;
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -10;
+    limiter.knee.value = 10;
+    limiter.ratio.value = 6;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.14;
+
+    const postGain = ctx.createGain();
+    postGain.gain.value = 1.15;
+
+    preGain.connect(limiter);
+    limiter.connect(postGain);
+    postGain.connect(ctx.destination);
+    sharedOutBus = preGain;
+  }
+  return sharedOutBus;
 }
 
 /**
@@ -70,8 +99,8 @@ export function playPixelUiClick(variant: PixelClickVariant = 'tap'): void {
 
   const t0 = ctx.currentTime + 0.004;
   const master = ctx.createGain();
-  master.gain.setValueAtTime(0.08 * scale, t0);
-  master.connect(ctx.destination);
+  master.gain.setValueAtTime(0.16 * scale, t0);
+  master.connect(getRetroOutput(ctx));
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -188,8 +217,8 @@ export function playMatchStartSuspenseTheme(): RetroPlaybackHandle {
   const wasBlocked = ctx.state === 'suspended';
 
   const master = ctx.createGain();
-  master.gain.value = 0.16 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.32 * scale;
+  master.connect(getRetroOutput(ctx));
   nodes.push(master);
 
   const now = ctx.currentTime + 0.03;
@@ -298,8 +327,8 @@ export function playRouletteTick(stepIndex = 0): void {
 
   const t0 = ctx.currentTime + 0.002;
   const master = ctx.createGain();
-  master.gain.setValueAtTime(0.11 * scale, t0);
-  master.connect(ctx.destination);
+  master.gain.setValueAtTime(0.2 * scale, t0);
+  master.connect(getRetroOutput(ctx));
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -333,8 +362,8 @@ export function playRouletteLock(isFinal = false): void {
 
   const now = ctx.currentTime + 0.008;
   const master = ctx.createGain();
-  master.gain.value = 0.2 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.36 * scale;
+  master.connect(getRetroOutput(ctx));
 
   playPunchyKick(ctx, master, now, 0.45);
 
@@ -386,10 +415,10 @@ export function startRouletteMusicLoop(): RetroPlaybackHandle {
   compressor.ratio.value = 5;
   compressor.attack.value = 0.004;
   compressor.release.value = 0.12;
-  compressor.connect(ctx.destination);
+  compressor.connect(getRetroOutput(ctx));
 
   const master = ctx.createGain();
-  master.gain.value = 0.28 * getAudioScale('music');
+  master.gain.value = 0.5 * getAudioScale('music');
   master.connect(compressor);
 
   if (ctx.state === 'suspended') {
@@ -463,7 +492,7 @@ export function startRouletteMusicLoop(): RetroPlaybackHandle {
 
   const pump = () => {
     if (stopped) return;
-    master.gain.setValueAtTime(0.28 * getAudioScale('music'), ctx.currentTime);
+    master.gain.setValueAtTime(0.5 * getAudioScale('music'), ctx.currentTime);
     while (nextStepTime < ctx.currentTime + 0.14) {
       scheduleStep(nextStepTime, stepIndex);
       nextStepTime += stepSec;
@@ -510,10 +539,10 @@ export function startSeekerTensionMusic(): RetroPlaybackHandle {
   compressor.ratio.value = 6;
   compressor.attack.value = 0.003;
   compressor.release.value = 0.12;
-  compressor.connect(ctx.destination);
+  compressor.connect(getRetroOutput(ctx));
 
   const master = ctx.createGain();
-  master.gain.value = 0.58 * getAudioScale('music');
+  master.gain.value = 0.78 * getAudioScale('music');
   master.connect(compressor);
 
   if (ctx.state === 'suspended') {
@@ -633,7 +662,7 @@ export function startSeekerTensionMusic(): RetroPlaybackHandle {
 
   const pump = () => {
     if (stopped) return;
-    master.gain.setValueAtTime(0.58 * getAudioScale('music'), ctx.currentTime);
+    master.gain.setValueAtTime(0.78 * getAudioScale('music'), ctx.currentTime);
     while (nextStepTime < ctx.currentTime + 0.14) {
       scheduleStep(nextStepTime, stepIndex);
       nextStepTime += stepSec;
@@ -676,8 +705,8 @@ export function playSeekerCountdownBeep(remainingSec: number): void {
 
   const t0 = ctx.currentTime + 0.003;
   const master = ctx.createGain();
-  master.gain.setValueAtTime((remainingSec <= 5 ? 0.3 : 0.18) * scale, t0);
-  master.connect(ctx.destination);
+  master.gain.setValueAtTime((remainingSec <= 5 ? 0.48 : 0.3) * scale, t0);
+  master.connect(getRetroOutput(ctx));
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -713,10 +742,10 @@ export function playEndgameCountdownTick(remainingSec: number): void {
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(
-    (isFinalFive ? 0.34 : isFinalTen ? 0.24 : 0.16) * scale,
+    (isFinalFive ? 0.52 : isFinalTen ? 0.38 : 0.28) * scale,
     t0
   );
-  master.connect(ctx.destination);
+  master.connect(getRetroOutput(ctx));
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -765,8 +794,8 @@ export function playHuntStartSting(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.34 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.52 * scale;
+  master.connect(getRetroOutput(ctx));
 
   playPunchyKick(ctx, master, now, 0.55);
 
@@ -802,8 +831,8 @@ export function playMatchStartSignal(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.2 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.38 * scale;
+  master.connect(getRetroOutput(ctx));
 
   playPunchyKick(ctx, master, now, 0.5);
 
@@ -853,8 +882,8 @@ export function playGlobalEliminationAlert(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.2 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.38 * scale;
+  master.connect(getRetroOutput(ctx));
 
   playPunchyKick(ctx, master, now, 0.42);
 
@@ -907,8 +936,8 @@ export function playElimination8BitTheme(): RetroPlaybackHandle {
   const wasBlocked = ctx.state === 'suspended';
 
   const master = ctx.createGain();
-  master.gain.value = 0.2 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.38 * scale;
+  master.connect(getRetroOutput(ctx));
   nodes.push(master);
 
   const now = ctx.currentTime + 0.04;
@@ -1074,8 +1103,8 @@ export function playInfection8BitTheme(): RetroPlaybackHandle {
   const wasBlocked = ctx.state === 'suspended';
 
   const master = ctx.createGain();
-  master.gain.value = 0.21 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.38 * scale;
+  master.connect(getRetroOutput(ctx));
   nodes.push(master);
 
   const now = ctx.currentTime + 0.04;
@@ -1241,8 +1270,8 @@ export function playBeaconUnlockAlert(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.28 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.46 * scale;
+  master.connect(getRetroOutput(ctx));
 
   [587.33, 783.99, 987.77, 1174.66].forEach((freq, idx) => {
     const osc = ctx.createOscillator();
@@ -1276,8 +1305,8 @@ export function playLocationTamperAlarm(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.3 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.48 * scale;
+  master.connect(getRetroOutput(ctx));
 
   [880, 622.25, 880].forEach((freq, idx) => {
     const osc = ctx.createOscillator();
@@ -1311,8 +1340,8 @@ export function playVictoryFanfare(didIWin: boolean): void {
 
   const now = ctx.currentTime + 0.02;
   const master = ctx.createGain();
-  master.gain.value = 0.3 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.48 * scale;
+  master.connect(getRetroOutput(ctx));
 
   playPunchyKick(ctx, master, now, 0.5);
   playPunchyKick(ctx, master, now + 0.28, 0.44);
@@ -1363,8 +1392,8 @@ export function playPlayerKickedSting(isVictim = false): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = (isVictim ? 0.34 : 0.24) * scale;
-  master.connect(ctx.destination);
+  master.gain.value = (isVictim ? 0.54 : 0.4) * scale;
+  master.connect(getRetroOutput(ctx));
 
   const tone = (
     freq: number,
@@ -1447,10 +1476,10 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
   compressor.ratio.value = 5.5;
   compressor.attack.value = 0.003;
   compressor.release.value = 0.12;
-  compressor.connect(ctx.destination);
+  compressor.connect(getRetroOutput(ctx));
 
   const master = ctx.createGain();
-  master.gain.value = (didIWin ? 0.36 : 0.34) * getAudioScale('music');
+  master.gain.value = (didIWin ? 0.58 : 0.55) * getAudioScale('music');
   master.connect(compressor);
 
   const stop = () => {
@@ -1588,9 +1617,7 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
     putLead(50, 1318.51, 1.6); // E6
     putLead(52, 1174.66, 1.8); // D6
     putLead(54, 1318.51, 1.8); // E6
-    putLead(56, 1760.0, 4.4);  // A6!
-    putLead(61, 1318.51, 1.2); // E6 pickup
-    putLead(62, 1479.98, 1.2); // F#6 pickup
+    putLead(56, 1760.0, 5.4);  // A6 cierre único
 
     const chordStabs: Record<number, number[]> = {
       0: [440.0, 554.37, 659.25],    // A
@@ -1610,22 +1637,22 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
     let stepIndex = 0;
     let nextTime = ctx.currentTime + 0.03;
     let finishScheduled = false;
-    const maxLoops = 2;
+    const maxLoops = 1;
     const maxSteps = 64 * maxLoops;
 
     const scheduleStep = (time: number, idx: number) => {
       const s = idx % 64;
-      const isFinalBar = idx >= maxSteps - 4;
+      const isFinalBar = idx >= maxSteps - 2;
 
       if (isFinalBar) {
         return;
       }
 
-      if (s % 4 === 0 || (s >= 60 && s % 2 === 0)) {
+      if (s % 4 === 0) {
         playPunchyKick(ctx, master, time, 0.54);
       }
-      if (s % 8 === 4 || (s >= 60 && s % 2 === 1)) {
-        playSnareClap(time, s >= 60 ? 0.24 : 0.3);
+      if (s % 8 === 4 && s < 60) {
+        playSnareClap(time, 0.3);
       }
       playSoftHat(ctx, master, time, s % 2 === 0 ? 0.11 : 0.065, s % 4 === 2 ? 0.065 : 0.025);
 
@@ -1655,7 +1682,7 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
 
     const pump = () => {
       if (stopped || finishScheduled) return;
-      const targetVol = 0.36 * getAudioScale('music');
+      const targetVol = 0.58 * getAudioScale('music');
       master.gain.setValueAtTime(Math.max(0.0001, targetVol), ctx.currentTime);
       while (stepIndex < maxSteps && nextTime < ctx.currentTime + 0.14) {
         scheduleStep(nextTime, stepIndex);
@@ -1756,7 +1783,7 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
 
     const pump = () => {
       if (stopped || finishScheduled) return;
-      const targetVol = 0.34 * getAudioScale('music');
+      const targetVol = 0.55 * getAudioScale('music');
       master.gain.setValueAtTime(Math.max(0.0001, targetVol), ctx.currentTime);
       while (stepIndex < maxSteps && nextTime < ctx.currentTime + 0.14) {
         scheduleStep(nextTime, stepIndex);
@@ -1799,8 +1826,8 @@ export function playRadarSweepPing(detectedCount = 0): void {
 
   const now = ctx.currentTime + 0.005;
   const master = ctx.createGain();
-  master.gain.value = (detectedCount > 0 ? 0.22 : 0.1) * scale;
-  master.connect(ctx.destination);
+  master.gain.value = (detectedCount > 0 ? 0.38 : 0.2) * scale;
+  master.connect(getRetroOutput(ctx));
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -1836,9 +1863,10 @@ export function playRadarSweepPing(detectedCount = 0): void {
 }
 
 /**
- * Aviso sonoro cuando comienza el reto de hacerse una foto con el cazador.
+ * Aviso sonoro claro cuando comienza el reto de hacerse una foto con el cazador.
+ * Para los buscadores incluye un doble timbre de alerta para que revisen su radar/fotos.
  */
-export function playPhotoChallengeAlert(): void {
+export function playPhotoChallengeAlert(isSeeker = false): void {
   const scale = getAudioScale('sfx');
   if (scale <= 0) return;
 
@@ -1850,24 +1878,120 @@ export function playPhotoChallengeAlert(): void {
 
   const now = ctx.currentTime + 0.008;
   const master = ctx.createGain();
-  master.gain.value = 0.26 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = (isSeeker ? 0.52 : 0.44) * scale;
+  master.connect(getRetroOutput(ctx));
 
-  [783.99, 1046.5, 1318.5].forEach((freq, idx) => {
+  const seq = isSeeker
+    ? [783.99, 1046.5, 1318.5, 1567.98, 1318.5, 1567.98]
+    : [783.99, 1046.5, 1318.5];
+
+  seq.forEach((freq, idx) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    const t0 = now + idx * 0.08;
+    const t0 = now + idx * (isSeeker ? 0.07 : 0.08);
     const t1 = t0 + 0.16;
-    osc.type = 'triangle';
+    osc.type = isSeeker ? 'square' : 'triangle';
     osc.frequency.setValueAtTime(freq, t0);
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.36, t0 + 0.008);
+    gain.gain.linearRampToValueAtTime(isSeeker ? 0.34 : 0.4, t0 + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, t1);
     osc.connect(gain);
     gain.connect(master);
     osc.start(t0);
     osc.stop(t1 + 0.02);
   });
+}
+
+/**
+ * Aviso corto cuando un fugitivo envía una nueva foto al buscador.
+ */
+export function playPhotoSubmittedAlert(): void {
+  const scale = getAudioScale('sfx');
+  if (scale <= 0) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+  const now = ctx.currentTime + 0.006;
+  const master = ctx.createGain();
+  master.gain.value = 0.44 * scale;
+  master.connect(getRetroOutput(ctx));
+  [987.77, 1318.51].forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const t0 = now + idx * 0.075;
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.42, t0 + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + 0.16);
+  });
+}
+
+/**
+ * Aviso de batería crítica o jugador desconectado en partida.
+ */
+export function playLowBatteryWarning(): void {
+  const scale = getAudioScale('sfx');
+  if (scale <= 0) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+  const now = ctx.currentTime + 0.008;
+  const master = ctx.createGain();
+  master.gain.value = 0.42 * scale;
+  master.connect(getRetroOutput(ctx));
+  [659.25, 493.88].forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const t0 = now + idx * 0.14;
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.4, t0 + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + 0.14);
+  });
+}
+
+/**
+ * Pulso Geiger / térmico para el modo Frío / Caliente (frecuencia sube con el calor).
+ */
+export function playThermalTick(heatRatio: number): void {
+  const scale = getAudioScale('sfx');
+  if (scale <= 0) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+  const clamped = Math.max(0, Math.min(1, heatRatio));
+  const now = ctx.currentTime + 0.004;
+  const master = ctx.createGain();
+  master.gain.value = (0.14 + clamped * 0.24) * scale;
+  master.connect(getRetroOutput(ctx));
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = clamped >= 0.72 ? 'triangle' : 'sine';
+  osc.frequency.setValueAtTime(420 + clamped * 680, now);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.36, now + 0.004);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+  osc.connect(gain);
+  gain.connect(master);
+  osc.start(now);
+  osc.stop(now + 0.075);
 }
 
 /**
@@ -1896,10 +2020,10 @@ export function playInfectionAlert(isSelfInfected = false): void {
 
   const now = ctx.currentTime + 0.008;
   const master = ctx.createGain();
-  master.gain.value = (isSelfInfected ? 0.34 : 0.22) * scale;
-  master.connect(ctx.destination);
+  master.gain.value = (isSelfInfected ? 0.54 : 0.38) * scale;
+  master.connect(getRetroOutput(ctx));
 
-  playPunchyKick(ctx, master, now, isSelfInfected ? 0.6 : 0.42);
+  playPunchyKick(ctx, master, now, isSelfInfected ? 0.65 : 0.45);
 
   const notes: Array<[number, number, number]> = isSelfInfected
     ? [
@@ -1927,7 +2051,7 @@ export function playInfectionAlert(isSelfInfected = false): void {
     filter.frequency.setValueAtTime(2400, t0);
 
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.36, t0 + 0.008);
+    gain.gain.linearRampToValueAtTime(0.38, t0 + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, t1);
 
     osc.connect(filter);
@@ -1953,10 +2077,10 @@ export function playGlobalInfectionAlert(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.24 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.42 * scale;
+  master.connect(getRetroOutput(ctx));
 
-  playPunchyKick(ctx, master, now, 0.5);
+  playPunchyKick(ctx, master, now, 0.54);
 
   const notes: Array<[number, number, number]> = [
     [369.99, 0.0, 0.09],
@@ -1971,7 +2095,7 @@ export function playGlobalInfectionAlert(): void {
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(freq, t0);
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.32, t0 + 0.008);
+    gain.gain.linearRampToValueAtTime(0.36, t0 + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, t1);
     osc.connect(gain);
     gain.connect(master);
@@ -1995,8 +2119,8 @@ export function playSecretUnlockChime(): void {
 
   const now = ctx.currentTime + 0.01;
   const master = ctx.createGain();
-  master.gain.value = 0.24 * scale;
-  master.connect(ctx.destination);
+  master.gain.value = 0.42 * scale;
+  master.connect(getRetroOutput(ctx));
 
   [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
     const osc = ctx.createOscillator();
@@ -2006,11 +2130,383 @@ export function playSecretUnlockChime(): void {
     osc.type = 'square';
     osc.frequency.setValueAtTime(freq, t0);
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.28, t0 + 0.006);
+    gain.gain.linearRampToValueAtTime(0.32, t0 + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, t1);
     osc.connect(gain);
     gain.connect(master);
     osc.start(t0);
     osc.stop(t1 + 0.02);
+  });
+}
+
+function withSfxContext(
+  masterVolume: number,
+  fn: (ctx: AudioContext, master: GainNode, now: number) => void
+): void {
+  const scale = getAudioScale('sfx');
+  if (scale <= 0) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+  const now = ctx.currentTime + 0.006;
+  const master = ctx.createGain();
+  master.gain.value = masterVolume * scale;
+  master.connect(getRetroOutput(ctx));
+  fn(ctx, master, now);
+}
+
+function emitSimpleTone(
+  ctx: AudioContext,
+  dest: AudioNode,
+  t0: number,
+  freq: number,
+  duration: number,
+  type: OscillatorType,
+  volume: number,
+  endFreq?: number
+): void {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+  if (endFreq !== undefined) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), t0 + duration);
+  }
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.linearRampToValueAtTime(volume, t0 + 0.007);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+  osc.connect(gain);
+  gain.connect(dest);
+  osc.start(t0);
+  osc.stop(t0 + duration + 0.018);
+}
+
+/**
+ * Efectos de sonido diferenciados para habilidades (Señuelo, Silencio, Sonar, Rastreo).
+ */
+export function playAbilitySound(
+  kind: 'decoy' | 'cloak' | 'sonar' | 'scan',
+  extraCount = 0
+): void {
+  if (kind === 'decoy') {
+    withSfxContext(0.44, (ctx, master, now) => {
+      [659.25, 987.77, 1318.51, 1567.98].forEach((f, i) => {
+        emitSimpleTone(ctx, master, now + i * 0.045, f, 0.13, 'triangle', 0.36);
+      });
+      emitSimpleTone(ctx, master, now + 0.12, 880, 0.22, 'sine', 0.24, 1760);
+    });
+    return;
+  }
+  if (kind === 'cloak') {
+    withSfxContext(0.42, (ctx, master, now) => {
+      emitSimpleTone(ctx, master, now, 880, 0.28, 'sine', 0.36, 220);
+      emitSimpleTone(ctx, master, now + 0.04, 587.33, 0.26, 'triangle', 0.28, 146.83);
+      playSoftHat(ctx, master, now, 0.18, 0.16);
+    });
+    return;
+  }
+  if (kind === 'sonar') {
+    playRadarSweepPing(extraCount);
+    return;
+  }
+  // 'scan' -> Rastreo rápido
+  withSfxContext(0.44, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.36);
+    [523.25, 783.99, 1046.5, 1567.98].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.038, f, 0.14, 'square', 0.22);
+      emitSimpleTone(ctx, master, now + i * 0.038, f, 0.16, 'triangle', 0.26);
+    });
+  });
+}
+
+/**
+ * Aviso sonoro cuando avanza a una nueva fase de zona segura.
+ */
+export function playZonePhaseChangeSound(isFinalZone = false): void {
+  withSfxContext(isFinalZone ? 0.48 : 0.42, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.44);
+    const notes = isFinalZone
+      ? [392.0, 523.25, 659.25, 987.77]
+      : [349.23, 440.0, 587.33];
+    notes.forEach((f, idx) => {
+      emitSimpleTone(ctx, master, now + idx * 0.075, f, 0.24, 'triangle', 0.34);
+    });
+  });
+}
+
+/**
+ * Alerta cuando la tormenta comienza a encogerse hacia la siguiente zona.
+ */
+export function playStormShrinkingAlert(): void {
+  withSfxContext(0.45, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.48);
+    [440.0, 587.33, 440.0, 587.33].forEach((f, idx) => {
+      emitSimpleTone(
+        ctx,
+        master,
+        now + idx * 0.11,
+        f,
+        0.11,
+        idx % 2 === 0 ? 'triangle' : 'sawtooth',
+        0.28
+      );
+    });
+  });
+}
+
+/**
+ * Chispazo de aviso al pisar la tormenta fuera del círculo seguro.
+ */
+export function playStormEnterAlert(): void {
+  withSfxContext(0.46, (ctx, master, now) => {
+    emitSimpleTone(ctx, master, now, 622.25, 0.16, 'sawtooth', 0.28, 311.13);
+    emitSimpleTone(ctx, master, now + 0.12, 523.25, 0.2, 'square', 0.22, 261.63);
+    playSoftHat(ctx, master, now, 0.2, 0.12);
+  });
+}
+
+/**
+ * Campana de alivio al volver a entrar en zona segura desde la tormenta.
+ */
+export function playStormSafeExitChime(): void {
+  withSfxContext(0.36, (ctx, master, now) => {
+    emitSimpleTone(ctx, master, now, 523.25, 0.14, 'triangle', 0.34);
+    emitSimpleTone(ctx, master, now + 0.08, 783.99, 0.22, 'triangle', 0.36);
+  });
+}
+
+/**
+ * Tic urgente para los últimos 5 segundos dentro de la tormenta.
+ */
+export function playStormCriticalTick(remainingSec: number): void {
+  withSfxContext(0.42, (ctx, master, now) => {
+    const pitch = remainingSec <= 2 ? 1244.51 : 987.77;
+    emitSimpleTone(ctx, master, now, pitch, 0.09, 'square', 0.24);
+    emitSimpleTone(ctx, master, now, pitch / 2, 0.09, 'triangle', 0.3);
+  });
+}
+
+/**
+ * Clic táctil de activar o desactivar modo sigilo manual.
+ */
+export function playStealthToggleSound(activating: boolean): void {
+  withSfxContext(0.32, (ctx, master, now) => {
+    if (activating) {
+      emitSimpleTone(ctx, master, now, 440.0, 0.09, 'sine', 0.34);
+      emitSimpleTone(ctx, master, now + 0.05, 659.25, 0.12, 'sine', 0.34);
+    } else {
+      emitSimpleTone(ctx, master, now, 659.25, 0.09, 'sine', 0.32);
+      emitSimpleTone(ctx, master, now + 0.05, 440.0, 0.12, 'sine', 0.28);
+    }
+  });
+}
+
+/**
+ * Sonido sutil cuando entras en modo Sigilo activo.
+ */
+export function playStealthEngageSound(): void {
+  withSfxContext(0.34, (ctx, master, now) => {
+    [587.33, 880.0, 1174.66].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.055, f, 0.16, 'sine', 0.28);
+    });
+  });
+}
+
+/**
+ * Alerta corta cuando rompes el sigilo por esprintar.
+ */
+export function playStealthBreakSound(): void {
+  withSfxContext(0.4, (ctx, master, now) => {
+    emitSimpleTone(ctx, master, now, 932.33, 0.1, 'triangle', 0.36, 466.16);
+    emitSimpleTone(ctx, master, now + 0.07, 622.25, 0.14, 'square', 0.2, 311.13);
+  });
+}
+
+/**
+ * Aviso de quietud (anti-camper) antes de quedar expuesto.
+ */
+export function playAntiCampWarningSound(): void {
+  withSfxContext(0.44, (ctx, master, now) => {
+    [783.99, 783.99].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.13, f, 0.1, 'triangle', 0.38);
+      emitSimpleTone(ctx, master, now + i * 0.13, f * 1.5, 0.09, 'sine', 0.2);
+    });
+  });
+}
+
+/**
+ * Alarma cuando el jugador queda expuesto por quietud prolongada.
+ */
+export function playAntiCampExposedAlarm(): void {
+  withSfxContext(0.48, (ctx, master, now) => {
+    [987.77, 659.25, 987.77].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.1, f, 0.1, 'square', 0.26);
+    });
+  });
+}
+
+/**
+ * Señal al recibir un nuevo contrato de caza.
+ */
+export function playContractAssignedChime(): void {
+  withSfxContext(0.38, (ctx, master, now) => {
+    [440.0, 659.25, 880.0].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.06, f, 0.15, 'triangle', 0.34);
+    });
+  });
+}
+
+/**
+ * Fanfarria corta al completar un contrato de caza.
+ */
+export function playContractCompletedFanfare(): void {
+  withSfxContext(0.46, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.45);
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.055, f, 0.2, 'triangle', 0.38);
+    });
+  });
+}
+
+/**
+ * Señal al comenzar a capturar la Baliza de Extracción.
+ */
+export function playBeaconCaptureStartSound(): void {
+  withSfxContext(0.38, (ctx, master, now) => {
+    emitSimpleTone(ctx, master, now, 659.25, 0.14, 'triangle', 0.34);
+    emitSimpleTone(ctx, master, now + 0.08, 987.77, 0.2, 'triangle', 0.38);
+  });
+}
+
+/**
+ * Pulso ascendente cada segundo mientras mantienes la Baliza para extraer.
+ */
+export function playBeaconProgressTick(progressRatio: number): void {
+  const clamped = Math.max(0, Math.min(1, progressRatio));
+  withSfxContext(0.34, (ctx, master, now) => {
+    const f = 540 + clamped * 620;
+    emitSimpleTone(ctx, master, now, f, 0.09, 'triangle', 0.36);
+    emitSimpleTone(ctx, master, now + 0.03, f * 1.25, 0.08, 'sine', 0.24);
+  });
+}
+
+/**
+ * Clic mecánico de obturador de cámara al enviar selfie en Modo Foto.
+ */
+export function playCameraShutterSound(): void {
+  withSfxContext(0.44, (ctx, master, now) => {
+    playSoftHat(ctx, master, now, 0.36, 0.045);
+    playSoftHat(ctx, master, now + 0.06, 0.28, 0.05);
+    emitSimpleTone(ctx, master, now + 0.09, 1046.5, 0.16, 'triangle', 0.32);
+  });
+}
+
+/**
+ * Sonido de foto aceptada o rechazada por el buscador.
+ */
+export function playPhotoVerdictSound(accepted: boolean): void {
+  withSfxContext(0.44, (ctx, master, now) => {
+    if (accepted) {
+      [587.33, 880.0, 1174.66].forEach((f, i) => {
+        emitSimpleTone(ctx, master, now + i * 0.06, f, 0.2, 'triangle', 0.36);
+      });
+    } else {
+      emitSimpleTone(ctx, master, now, 349.23, 0.16, 'sawtooth', 0.28, 220);
+      emitSimpleTone(ctx, master, now + 0.14, 246.94, 0.24, 'square', 0.24, 164.81);
+    }
+  });
+}
+
+/**
+ * Doble timbre al entrar en la prórroga de revisión fotográfica (+15s).
+ */
+export function playPhotoReviewPhaseBeep(): void {
+  withSfxContext(0.4, (ctx, master, now) => {
+    emitSimpleTone(ctx, master, now, 880.0, 0.12, 'triangle', 0.36);
+    emitSimpleTone(ctx, master, now + 0.11, 1046.5, 0.18, 'triangle', 0.36);
+  });
+}
+
+/**
+ * Campana distintiva de pista clásica en el mapa.
+ */
+export function playClassicHintChime(): void {
+  withSfxContext(0.4, (ctx, master, now) => {
+    [783.99, 1174.66, 1567.98].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.065, f, 0.2, 'sine', 0.34);
+    });
+  });
+}
+
+/**
+ * Sirena dramática cuando comienza la Recta Final frenética.
+ */
+export function playPanicEndgameSiren(): void {
+  withSfxContext(0.5, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.58);
+    [523.25, 622.25, 783.99, 1046.5].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.075, f, 0.2, 'square', 0.24);
+      emitSimpleTone(ctx, master, now + i * 0.075, f / 2, 0.22, 'triangle', 0.32);
+    });
+  });
+}
+
+/**
+ * Golpe arcade de confirmación cuando atrapas o eliminas a un jugador.
+ */
+export function playCaptureSuccessSting(): void {
+  withSfxContext(0.5, (ctx, master, now) => {
+    playPunchyKick(ctx, master, now, 0.56);
+    [523.25, 659.25, 783.99, 1318.51].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.05, f, 0.2, 'triangle', 0.38);
+    });
+  });
+}
+
+/**
+ * Aviso corto al recibir un mensaje nuevo en el chat de partida.
+ */
+export function playChatMessageSound(
+  channel: 'all' | 'team' | 'spectators' = 'all'
+): void {
+  withSfxContext(0.32, (ctx, master, now) => {
+    if (channel === 'team') {
+      emitSimpleTone(ctx, master, now, 659.25, 0.08, 'triangle', 0.32);
+      emitSimpleTone(ctx, master, now + 0.065, 987.77, 0.11, 'triangle', 0.32);
+    } else if (channel === 'spectators') {
+      emitSimpleTone(ctx, master, now, 739.99, 0.11, 'sine', 0.28);
+      emitSimpleTone(ctx, master, now + 0.075, 554.37, 0.14, 'sine', 0.24);
+    } else {
+      emitSimpleTone(ctx, master, now, 587.33, 0.08, 'triangle', 0.32);
+      emitSimpleTone(ctx, master, now + 0.06, 880.0, 0.12, 'sine', 0.3);
+    }
+  });
+}
+
+/**
+ * Timbre suave cuando un jugador entra o sale de la sala de espera.
+ */
+export function playLobbyPresenceSound(joined: boolean): void {
+  withSfxContext(0.3, (ctx, master, now) => {
+    if (joined) {
+      emitSimpleTone(ctx, master, now, 523.25, 0.09, 'triangle', 0.3);
+      emitSimpleTone(ctx, master, now + 0.065, 783.99, 0.14, 'triangle', 0.32);
+    } else {
+      emitSimpleTone(ctx, master, now, 587.33, 0.09, 'triangle', 0.28);
+      emitSimpleTone(ctx, master, now + 0.065, 440.0, 0.14, 'triangle', 0.24);
+    }
+  });
+}
+
+/**
+ * Señal positiva al anular una eliminación / revivir a un jugador.
+ */
+export function playUndoEliminationChime(): void {
+  withSfxContext(0.38, (ctx, master, now) => {
+    [392.0, 523.25, 659.25, 783.99].forEach((f, i) => {
+      emitSimpleTone(ctx, master, now + i * 0.055, f, 0.16, 'triangle', 0.34);
+    });
   });
 }

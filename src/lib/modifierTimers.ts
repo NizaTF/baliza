@@ -32,6 +32,8 @@ export interface ComputeModifierCountdownsInput {
   hunterPhotoDelaySec: number;
   isPhotoChallengeActive: boolean;
   photoChallengeRemainingSec: number;
+  isPhotoReviewPhase?: boolean;
+  photoReviewRemainingSec?: number;
   hasPhotoChallengeFinished: boolean;
   classicHintsEnabled: boolean;
   classicHintIntervalSec: number;
@@ -83,6 +85,15 @@ export function computeModifierCountdowns(
         remainingSec: Math.max(1, Math.ceil(input.photoChallengeRemainingSec)),
         status: 'active',
         tone: 'amber',
+      });
+    } else if (input.isPhotoReviewPhase) {
+      items.push({
+        id: 'photo',
+        emoji: '🔍',
+        label: 'Revisar',
+        remainingSec: Math.max(1, Math.ceil(input.photoReviewRemainingSec ?? 0)),
+        status: 'active',
+        tone: 'violet',
       });
     } else if (input.hasPhotoChallengeFinished) {
       items.push({

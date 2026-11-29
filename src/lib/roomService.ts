@@ -1249,6 +1249,7 @@ export function subscribeToPhotoProofs(
   if (shouldUseRemoteDb() && supabase) {
     const client = supabase;
     let isSubscribed = false;
+    const pendingProofs: PhotoProofPayload[] = [];
     const channel = client.channel(`room-photo-${roomId}`, {
       config: { broadcast: { self: false } },
     });
@@ -1262,11 +1263,26 @@ export function subscribeToPhotoProofs(
       })
       .subscribe((status) => {
         isSubscribed = status === 'SUBSCRIBED';
+        if (isSubscribed && pendingProofs.length > 0) {
+          while (pendingProofs.length > 0) {
+            const next = pendingProofs.shift();
+            if (next) {
+              void channel.send({
+                type: 'broadcast',
+                event: 'photo_proof',
+                payload: next,
+              });
+            }
+          }
+        }
       });
 
     return {
       sendProof: (payload) => {
-        if (!isSubscribed) return;
+        if (!isSubscribed) {
+          pendingProofs.push(payload);
+          return;
+        }
         void channel.send({
           type: 'broadcast',
           event: 'photo_proof',

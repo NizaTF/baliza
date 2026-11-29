@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
+  Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Crown,
   Eye,
@@ -44,6 +47,7 @@ interface RulesEditorProps {
   onCancel?: () => void;
   onCloseRoom?: () => Promise<void>;
   submitLabel?: string;
+  sandboxUnlocked?: boolean;
 }
 
 type StudioTab = 'general' | 'zones' | 'modes';
@@ -125,6 +129,7 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
   onCancel,
   onCloseRoom,
   submitLabel = 'Guardar cambios',
+  sandboxUnlocked = false,
 }) => {
   const [draft, setDraft] = useState<RoomRules>(() => structuredClone(rules));
   const [activeTab, setActiveTab] = useState<StudioTab>('general');
@@ -134,6 +139,8 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
   const [showSavePreset, setShowSavePreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [showPresetsList, setShowPresetsList] = useState(true);
 
   useEffect(() => {
     if (!presetNotice) return;
@@ -171,9 +178,9 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
     if (m.antiCampEnabled) count++;
     if (m.hotColdEnabled) count++;
     if (m.panicEndgameEnabled) count++;
-    if (m.testJoystickEnabled ?? true) count++;
+    if (sandboxUnlocked && (m.testJoystickEnabled ?? false)) count++;
     return count;
-  }, [draft]);
+  }, [draft, sandboxUnlocked]);
 
   const handleZonesChange = (nextZonesConfig: ZonesConfig) => {
     setDraft((prev) => ({
@@ -281,42 +288,85 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
             </button>
           )}
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {[...customPresets, ...BUILT_IN_PRESETS].map((preset) => (
-              <div
-                key={preset.id}
-                className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700"
-              >
-                <button
-                  type="button"
-                  title={preset.description}
-                  onClick={() => {
-                    setDraft((prev) => ({
-                      ...structuredClone(preset.rules),
-                      manualRoles: prev.manualRoles,
-                    }));
-                    setPresetNotice(`Preset "${preset.name}" aplicado.`);
-                  }}
-                  className="min-h-[32px] px-2.5 py-1 hover:bg-slate-50 rounded-l-lg whitespace-nowrap"
-                >
-                  {preset.name}
-                </button>
-                {!preset.builtIn && (
-                  <button
-                    type="button"
-                    aria-label={`Borrar preset ${preset.name}`}
-                    onClick={() => {
-                      const next = deleteCustomPreset(preset.id);
-                      setCustomPresets(next);
-                    }}
-                    className="flex h-[32px] w-7 items-center justify-center border-l border-slate-100 text-slate-400 hover:bg-rose-50 hover:text-rose-600 rounded-r-lg"
-                  >
-                    <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            ))}
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Modos rápidos ({customPresets.length + BUILT_IN_PRESETS.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowPresetsList((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <span>{showPresetsList ? 'Ocultar modos' : 'Ver modos'}</span>
+              {showPresetsList ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
           </div>
+
+          {showPresetsList && (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {[...customPresets, ...BUILT_IN_PRESETS].map((preset) => {
+                const isSelected = activePresetId === preset.id;
+                return (
+                  <div
+                    key={preset.id}
+                    className={`flex items-stretch rounded-xl border transition-colors ${
+                      isSelected
+                        ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600/20'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...structuredClone(preset.rules),
+                          manualRoles: prev.manualRoles,
+                        }));
+                        setActivePresetId(preset.id);
+                        setPresetNotice(`Preset "${preset.name}" aplicado.`);
+                      }}
+                      className="flex-1 min-w-0 px-3.5 py-3 text-left hover:bg-slate-50/70 rounded-l-xl"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-900 leading-snug">
+                          {preset.name}
+                        </span>
+                        {isSelected && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Activo</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs sm:text-[13px] leading-relaxed text-slate-600">
+                        {preset.description}
+                      </p>
+                    </button>
+                    {!preset.builtIn && (
+                      <button
+                        type="button"
+                        aria-label={`Borrar preset ${preset.name}`}
+                        onClick={() => {
+                          const next = deleteCustomPreset(preset.id);
+                          setCustomPresets(next);
+                          if (activePresetId === preset.id) {
+                            setActivePresetId(null);
+                          }
+                        }}
+                        className="flex w-10 shrink-0 items-center justify-center border-l border-slate-100 text-slate-400 hover:bg-rose-50 hover:text-rose-600 rounded-r-xl"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* 3 pestañas limpias */}
@@ -837,7 +887,7 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                     })
                   }
                 >
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900">
                         Fugitivos ven buscador
@@ -864,6 +914,21 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                           setDraft((prev) => ({
                             ...prev,
                             seekersCanSeeHiders: !prev.seekersCanSeeHiders,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900">
+                        Fugitivos se ven entre sí
+                      </span>
+                      <CleanSwitch
+                        checked={Boolean(draft.hidersCanSeeHiders)}
+                        ariaLabel="Los fugitivos se ven entre sí"
+                        onToggle={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            hidersCanSeeHiders: !prev.hidersCanSeeHiders,
                           }))
                         }
                       />
@@ -927,11 +992,11 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                 </ExtraRuleRow>
 
                 <ExtraRuleRow
-                  emoji="🌑"
-                  title="Apagón total (Niebla)"
-                  description="Oscurece el mapa con un radio muy bajo: los jugadores solo se ven entre sí si están dentro del radio."
+                  emoji="⚡"
+                  title="Pulso Fantasma (Sensor de movimiento)"
+                  description="El mapa sigue legible, pero los rivales fuera de tu radio solo aparecen si corren rápido."
                   checked={Boolean(draft.modifiers.fogEnabled)}
-                  ariaLabel="Alternar apagón total"
+                  ariaLabel="Alternar pulso fantasma"
                   onToggle={() =>
                     setDraft((prev) => ({
                       ...prev,
@@ -944,8 +1009,8 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                 >
                   <UnboundedNumberField
                     id="mod-fog-radius"
-                    label="Radio de visibilidad"
-                    value={draft.modifiers.fogRadiusM ?? 25}
+                    label="Radio del sensor"
+                    value={draft.modifiers.fogRadiusM ?? 75}
                     unit="m"
                     step={5}
                     min={1}
@@ -1176,10 +1241,10 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
 
                 <ExtraRuleRow
                   emoji="🥷"
-                  title="Sigilo inmóvil"
-                  description="Al quedarte quieto, desapareces del radar y no dejas huellas."
+                  title="Paso Sigiloso (Camuflaje lento)"
+                  description="Camina despacio o activa Paso sigiloso para ocultarte del radar y no dejar rastro; esprintar te delata."
                   checked={Boolean(draft.modifiers.stealthStillEnabled)}
-                  ariaLabel="Alternar sigilo inmóvil"
+                  ariaLabel="Alternar paso sigiloso"
                   onToggle={() =>
                     setDraft((prev) => ({
                       ...prev,
@@ -1192,10 +1257,10 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                 >
                   <UnboundedNumberField
                     id="mod-stealth-delay"
-                    label="Segundos quieto"
-                    value={draft.modifiers.stealthStillDelaySec ?? 10}
+                    label="Segundos caminando lento"
+                    value={draft.modifiers.stealthStillDelaySec ?? 4}
                     unit="s"
-                    step={2}
+                    step={1}
                     min={1}
                     recommendedValue={rec.stealthStillDelaySec}
                     onChange={(sec) =>
@@ -1349,73 +1414,75 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
               </div>
             </section>
 
-            {/* Grupo 4: Pruebas */}
-            <section className="space-y-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Pruebas
-              </h2>
-              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
-                <ExtraRuleRow
-                  emoji="🕹️"
-                  title="Mando virtual para probar"
-                  description="Permite moverse sin caminar. Apágalo para jugar por la calle."
-                  checked={draft.modifiers.testJoystickEnabled ?? true}
-                  ariaLabel="Alternar joystick de prueba"
-                  onToggle={() =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      modifiers: {
-                        ...prev.modifiers,
-                        testJoystickEnabled: !(
-                          prev.modifiers.testJoystickEnabled ?? true
-                        ),
-                      },
-                    }))
-                  }
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-700">
-                      Velocidad inicial
-                    </span>
-                    <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200">
-                      {(
-                        [
-                          { id: 'walk', label: '1x' },
-                          { id: 'run', label: '3x' },
-                          { id: 'fast', label: '8x' },
-                        ] as const
-                      ).map((opt) => {
-                        const active =
-                          (draft.modifiers.testJoystickDefaultSpeed ?? 'run') ===
-                          opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                modifiers: {
-                                  ...prev.modifiers,
-                                  testJoystickDefaultSpeed: opt.id,
-                                },
-                              }))
-                            }
-                            className={`min-h-[34px] rounded-lg px-3 font-mono text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-emerald-600 text-white'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+            {/* Grupo 4: Pruebas (solo modo debug) */}
+            {sandboxUnlocked && (
+              <section className="space-y-1">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Pruebas
+                </h2>
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
+                  <ExtraRuleRow
+                    emoji="🕹️"
+                    title="Mando virtual para probar"
+                    description="Permite moverse sin caminar. Apágalo para jugar por la calle."
+                    checked={draft.modifiers.testJoystickEnabled ?? false}
+                    ariaLabel="Alternar joystick de prueba"
+                    onToggle={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        modifiers: {
+                          ...prev.modifiers,
+                          testJoystickEnabled: !(
+                            prev.modifiers.testJoystickEnabled ?? false
+                          ),
+                        },
+                      }))
+                    }
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-700">
+                        Velocidad inicial
+                      </span>
+                      <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200">
+                        {(
+                          [
+                            { id: 'walk', label: '1x' },
+                            { id: 'run', label: '3x' },
+                            { id: 'fast', label: '8x' },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            (draft.modifiers.testJoystickDefaultSpeed ?? 'run') ===
+                            opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  modifiers: {
+                                    ...prev.modifiers,
+                                    testJoystickDefaultSpeed: opt.id,
+                                  },
+                                }))
+                              }
+                              className={`min-h-[34px] rounded-lg px-3 font-mono text-xs font-semibold transition-colors ${
+                                active
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                </ExtraRuleRow>
-              </div>
-            </section>
+                  </ExtraRuleRow>
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>

@@ -60,18 +60,43 @@ import {
   ZoneEdgeIndicatorState,
 } from '../lib/zones';
 import {
+  playAbilitySound,
+  playAntiCampExposedAlarm,
+  playAntiCampWarningSound,
+  playBeaconCaptureStartSound,
+  playBeaconProgressTick,
   playBeaconUnlockAlert,
+  playCameraShutterSound,
+  playCaptureSuccessSting,
+  playClassicHintChime,
+  playContractAssignedChime,
+  playContractCompletedFanfare,
   playEndgameCountdownTick,
   playGlobalEliminationAlert,
   playGlobalInfectionAlert,
   playHuntStartSting,
   playInfectionAlert,
   playLocationTamperAlarm,
+  playLowBatteryWarning,
   playMatchStartSignal,
   playMatchStartSuspenseTheme,
+  playPanicEndgameSiren,
   playPhotoChallengeAlert,
+  playPhotoReviewPhaseBeep,
+  playPhotoSubmittedAlert,
+  playPhotoVerdictSound,
   playRadarSweepPing,
   playSeekerCountdownBeep,
+  playStealthBreakSound,
+  playStealthEngageSound,
+  playStealthToggleSound,
+  playStormCriticalTick,
+  playStormEnterAlert,
+  playStormSafeExitChime,
+  playStormShrinkingAlert,
+  playThermalTick,
+  playUndoEliminationChime,
+  playZonePhaseChangeSound,
   unlockRetroAudio,
 } from '../lib/retroAudio';
 import {
@@ -174,7 +199,9 @@ interface MatchScreenProps {
   onSetPhotoChallengeStatus: (
     challengeId: string,
     targetPlayerId: string,
-    status: 'accepted' | 'rejected'
+    status: 'submitted' | 'accepted' | 'rejected',
+    proofDataUrl?: string,
+    playerName?: string
   ) => Promise<void>;
   onEliminatePhotoTimeouts: (targetPlayerIds: string[]) => Promise<void>;
   onDeclareWinner: (
@@ -217,7 +244,7 @@ function compressSelfieFile(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error('Formato de imagen no compatible.'));
       img.onload = () => {
-        const maxSide = 420;
+        const maxSide = 320;
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -230,7 +257,7 @@ function compressSelfieFile(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.65));
+        resolve(canvas.toDataURL('image/jpeg', 0.52));
       };
       img.src = String(reader.result || '');
     };
@@ -293,14 +320,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const hunterPhotoWindowSec = mods?.hunterPhotoWindowSec ?? 60;
   const hunterPhotoDelaySec = mods?.hunterPhotoDelaySec ?? 15;
   const fogEnabled = Boolean(mods?.fogEnabled);
-  const fogRadiusM = mods?.fogRadiusM ?? 25;
+  const fogRadiusM = mods?.fogRadiusM ?? 75;
   const radarEnabled = Boolean(mods?.radarEnabled);
   const radarIntervalSec = mods?.radarIntervalSec ?? 20;
   const radarRangeM = mods?.radarRangeM ?? 300;
   const trailEnabled = Boolean(mods?.trailEnabled);
   const trailDurationSec = mods?.trailDurationSec ?? 90;
   const stealthStillEnabled = Boolean(mods?.stealthStillEnabled);
-  const stealthStillDelaySec = mods?.stealthStillDelaySec ?? 10;
+  const stealthStillDelaySec = mods?.stealthStillDelaySec ?? 4;
   const antiCampEnabled = Boolean(mods?.antiCampEnabled);
   const antiCampEliminate = Boolean(mods?.antiCampEliminate);
   const antiCampLimitSec = mods?.antiCampLimitSec ?? 45;
@@ -315,7 +342,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const abilitiesEnabled = mods?.abilitiesEnabled ?? true;
   const abilitiesMax = Math.max(1, mods?.abilitiesPerPlayer ?? 2);
   const chatAllowed = !(mods?.noChat ?? false);
-  const allowTestJoystick = mods?.testJoystickEnabled ?? true;
+  const allowTestJoystick = Boolean(
+    sandboxUnlocked && (mods?.testJoystickEnabled ?? false)
+  );
   const testJoystickDefaultSpeed = mods?.testJoystickDefaultSpeed ?? 'run';
 
   const [activeTab, setActiveTab] = useState<MatchTab>('map');
@@ -329,6 +358,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const [gpsRejectedJumps, setGpsRejectedJumps] = useState(0);
   const [joystickActive, setJoystickActive] = useState(false);
   const [joystickFollowMap, setJoystickFollowMap] = useState(true);
+  const [myBatteryState, setMyBatteryState] = useState<{
+    level: number;
+    charging: boolean;
+  } | null>(null);
+  const [myCrouchMode, setMyCrouchMode] = useState(false);
+  const [mySpeedMps, setMySpeedMps] = useState(0);
+  const [hotColdTrend, setHotColdTrend] = useState<'approaching' | 'receding' | 'steady'>('steady');
+  const [thermalSoundOn, setThermalSoundOn] = useState(true);
   const [otherLocations, setOtherLocations] = useState<
     Record<string, PlayerLocationPayload>
   >({});
@@ -421,6 +458,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const stormLayerRef = useRef<L.LayerGroup | null>(null);
+  const stormRendererRef = useRef<L.SVG | null>(null);
   const stormMaskRef = useRef<L.Polygon | null>(null);
   const stormBorderRef = useRef<L.Circle | null>(null);
   const nextZoneCircleRef = useRef<L.Circle | null>(null);
@@ -457,6 +495,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const lastMoveStepRef = useRef<{ lat: number; lng: number; atMs: number } | null>(
     null
   );
+  const speedSamplesRef = useRef<Array<{ lat: number; lng: number; atMs: number }>>([]);
+  const slowStealthSinceRef = useRef<number | null>(null);
+  const prevHotColdDistRef = useRef<number | null>(null);
+  const lastThermalTickAtRef = useRef<number>(0);
+  const alertedBatteryOfflineRef = useRef<Set<string>>(new Set());
+  const prevPhotoSubmittedCountRef = useRef<number>(0);
   const motionAnchorRef = useRef<{ lat: number; lng: number; sinceMs: number } | null>(
     null
   );
@@ -527,6 +571,24 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     nearestSeekerDistM: number | null;
     timeRemainingSec: number | null;
   }>({ nearestSeekerDistM: null, timeRemainingSec: null });
+  const prevZonePhaseIdxRef = useRef<number | null>(null);
+  const prevZoneStageRef = useRef<'waiting' | 'shrinking' | 'final' | null>(null);
+  const prevInStormRef = useRef<boolean>(false);
+  const lastStormCriticalTickSecRef = useRef<number | null>(null);
+  const prevBeaconCapturingRef = useRef<boolean>(false);
+  const lastBeaconTickSecRef = useRef<number>(-1);
+  const prevStealthActiveRef = useRef<boolean>(false);
+  const prevAntiCampWarnRef = useRef<boolean>(false);
+  const prevAntiCampExposedRef = useRef<boolean>(false);
+  const prevPanicActiveRef = useRef<boolean>(false);
+  const prevPhotoReviewRef = useRef<boolean>(false);
+  const prevMyPhotoStatusRef = useRef<string | null>(null);
+  const prevContractTargetIdRef = useRef<string | null>(null);
+  const prevContractsCompletedRef = useRef<number>(0);
+  const seenRemoteDecoyIdsRef = useRef<Set<string> | null>(null);
+  const seenRemoteCloakValsRef = useRef<Record<string, string> | null>(null);
+  const seenRemoteAbilityUsesRef = useRef<Record<string, number> | null>(null);
+  const lastLocalAbilitySoundAtRef = useRef<number>(0);
 
   const clockOffsetRef = useRef(clockOffsetMs);
 
@@ -670,13 +732,19 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isActiveSpectator]);
 
-  // Detectar nuevas eliminaciones y avisar a toda la sala
+  // Detectar nuevas eliminaciones (o revividos) y avisar a toda la sala
   useEffect(() => {
     const currentKeys = Object.keys(caughtMap);
-    const newlyCaught = currentKeys.filter(
-      (id) => !seenCaughtIdsRef.current.has(id)
+    const prevSet = seenCaughtIdsRef.current;
+    const newlyCaught = currentKeys.filter((id) => !prevSet.has(id));
+    const newlyUndone = Array.from(prevSet).filter(
+      (id) => !Object.prototype.hasOwnProperty.call(caughtMap, id)
     );
     seenCaughtIdsRef.current = new Set(currentKeys);
+
+    if (newlyUndone.length > 0 && newlyCaught.length === 0) {
+      playUndoEliminationChime();
+    }
 
     if (newlyCaught.length > 0) {
       const targetId = newlyCaught[newlyCaught.length - 1];
@@ -704,8 +772,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         }
       }
 
-      // Sonido global para todos los jugadores cuando alguien es eliminado
-      if (newlyCaught.some((id) => id !== currentPlayerId)) {
+      // Sonido diferenciado si fuiste tú quien eliminó, o alerta global para el resto
+      if (newlyCaught.some((id) => caughtMap[id]?.byPlayerId === currentPlayerId)) {
+        playCaptureSuccessSting();
+      } else if (newlyCaught.some((id) => id !== currentPlayerId)) {
         playGlobalEliminationAlert();
       }
 
@@ -1089,6 +1159,58 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const isStormExposed =
     isInStorm && stormTimeSpentSec >= stormGraceMaxSec / 2;
 
+  // Sonidos por cambio de fase de zona, inicio de encogimiento y entrada/salida/crítico en tormenta
+  useEffect(() => {
+    if (!isHuntPhase || matchWinner) {
+      prevZonePhaseIdxRef.current = null;
+      prevZoneStageRef.current = null;
+      return;
+    }
+    if (prevZonePhaseIdxRef.current === null) {
+      prevZonePhaseIdxRef.current = snapshot.phaseIndex;
+    } else if (snapshot.phaseIndex > prevZonePhaseIdxRef.current) {
+      prevZonePhaseIdxRef.current = snapshot.phaseIndex;
+      playZonePhaseChangeSound(
+        activeZones.length > 0 && snapshot.phaseIndex >= activeZones.length - 1
+      );
+    }
+
+    if (prevZoneStageRef.current === null) {
+      prevZoneStageRef.current = snapshot.stage;
+    } else {
+      if (
+        snapshot.stage === 'shrinking' &&
+        prevZoneStageRef.current !== 'shrinking'
+      ) {
+        playStormShrinkingAlert();
+      }
+      prevZoneStageRef.current = snapshot.stage;
+    }
+  }, [isHuntPhase, matchWinner, snapshot.phaseIndex, snapshot.stage, activeZones.length]);
+
+  useEffect(() => {
+    if (!isHuntPhase || matchWinner || myCaughtRecord) {
+      prevInStormRef.current = false;
+      lastStormCriticalTickSecRef.current = null;
+      return;
+    }
+    if (isInStorm && !prevInStormRef.current) {
+      playStormEnterAlert();
+    } else if (!isInStorm && prevInStormRef.current) {
+      playStormSafeExitChime();
+      lastStormCriticalTickSecRef.current = null;
+    }
+    prevInStormRef.current = isInStorm;
+
+    if (isInStorm) {
+      const ceilRem = Math.ceil(stormGraceRemainingSec);
+      if (ceilRem >= 1 && ceilRem <= 5 && lastStormCriticalTickSecRef.current !== ceilRem) {
+        lastStormCriticalTickSecRef.current = ceilRem;
+        playStormCriticalTick(ceilRem);
+      }
+    }
+  }, [isHuntPhase, matchWinner, myCaughtRecord, isInStorm, stormGraceRemainingSec]);
+
   useEffect(() => {
     if (
       !matchWinner &&
@@ -1227,6 +1349,31 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   );
 
   useEffect(() => {
+    if (!isCapturingBeacon || matchWinner) {
+      prevBeaconCapturingRef.current = false;
+      lastBeaconTickSecRef.current = -1;
+      return;
+    }
+    if (!prevBeaconCapturingRef.current) {
+      prevBeaconCapturingRef.current = true;
+      lastBeaconTickSecRef.current = 0;
+      playBeaconCaptureStartSound();
+      return;
+    }
+    const wholeSec = Math.floor(beaconHoldElapsedSec);
+    if (wholeSec >= 1 && wholeSec !== lastBeaconTickSecRef.current && beaconHoldRemainingSec > 0) {
+      lastBeaconTickSecRef.current = wholeSec;
+      playBeaconProgressTick(beaconHoldElapsedSec / Math.max(1, beaconHoldSec));
+    }
+  }, [
+    isCapturingBeacon,
+    matchWinner,
+    beaconHoldElapsedSec,
+    beaconHoldRemainingSec,
+    beaconHoldSec,
+  ]);
+
+  useEffect(() => {
     if (
       isCapturingBeacon &&
       beaconHoldRemainingSec <= 0 &&
@@ -1244,7 +1391,66 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     onDeclareWinner,
   ]);
 
-  // Seguimiento de movimiento propio (Sigilo inmóvil, Anti-camper y Rastro propio)
+  // Monitorización de batería y apagado / cierre de pantalla del teléfono
+  useEffect(() => {
+    let cancelled = false;
+    type BatteryManagerLike = {
+      level: number;
+      charging: boolean;
+      addEventListener?: (ev: string, fn: () => void) => void;
+      removeEventListener?: (ev: string, fn: () => void) => void;
+    };
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<BatteryManagerLike>;
+    };
+    let batRef: BatteryManagerLike | null = null;
+    const syncBattery = () => {
+      if (cancelled || !batRef) return;
+      setMyBatteryState({
+        level: Math.round(batRef.level * 100),
+        charging: Boolean(batRef.charging),
+      });
+    };
+    if (typeof nav.getBattery === 'function') {
+      void nav
+        .getBattery()
+        .then((bat) => {
+          if (cancelled) return;
+          batRef = bat;
+          syncBattery();
+          bat.addEventListener?.('levelchange', syncBattery);
+          bat.addEventListener?.('chargingchange', syncBattery);
+        })
+        .catch(() => {});
+    }
+
+    const handlePageHide = () => {
+      const pos = myPosRef.current;
+      if (!pos) return;
+      sendLocationRef.current?.({
+        playerId: currentPlayerId,
+        lat: pos.lat,
+        lng: pos.lng,
+        accuracy: pos.accuracy,
+        inStorm: false,
+        stormExposed: false,
+        updatedAt: Date.now(),
+        phoneOff: true,
+        batteryLevel: myBatteryState?.level,
+        batteryCharging: myBatteryState?.charging,
+      });
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      batRef?.removeEventListener?.('levelchange', syncBattery);
+      batRef?.removeEventListener?.('chargingchange', syncBattery);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [currentPlayerId]);
+
+  // Seguimiento de movimiento propio (Paso Sigiloso, Anti-camper y Rastro propio)
   useEffect(() => {
     if (!myPos) return;
     const now = Date.now();
@@ -1254,6 +1460,33 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     ) {
       lastMoveStepRef.current = { lat: myPos.lat, lng: myPos.lng, atMs: now };
     }
+
+    const samples = [
+      ...speedSamplesRef.current.filter((s) => now - s.atMs <= 5000),
+      { lat: myPos.lat, lng: myPos.lng, atMs: now },
+    ].slice(-12);
+    speedSamplesRef.current = samples;
+
+    let measuredSpeed = 0;
+    if (samples.length >= 2) {
+      const first = samples[0];
+      const dtSec = (now - first.atMs) / 1000;
+      if (dtSec >= 0.75) {
+        const distM = distanceMeters(first.lat, first.lng, myPos.lat, myPos.lng);
+        measuredSpeed = distM / dtSec;
+      }
+    }
+    setMySpeedMps((prev) => Number((prev * 0.35 + measuredSpeed * 0.65).toFixed(2)));
+
+    if (measuredSpeed > 2.6) {
+      slowStealthSinceRef.current = null;
+      if (myCrouchMode) setMyCrouchMode(false);
+    } else if (measuredSpeed <= (myCrouchMode ? 2.3 : 1.85)) {
+      if (slowStealthSinceRef.current === null) {
+        slowStealthSinceRef.current = now;
+      }
+    }
+
     if (
       !motionAnchorRef.current ||
       distanceMeters(motionAnchorRef.current.lat, motionAnchorRef.current.lng, myPos.lat, myPos.lng) >= antiCampRadiusM
@@ -1266,23 +1499,23 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       recordRecapPoint(currentPlayerId, myPos.lat, myPos.lng, tSec);
     }
 
-    if (trailEnabled && !myCaughtRecord && isHuntPhase) {
-      const stillCheck =
-        stealthStillEnabled &&
-        myRole === 'hider' &&
-        lastMoveStepRef.current !== null &&
-        now - lastMoveStepRef.current.atMs >= stealthStillDelaySec * 1000;
-      if (!stillCheck) {
-        const list = trailHistoryRef.current[currentPlayerId] || [];
-        const last = list[list.length - 1];
-        if (!last || distanceMeters(last.lat, last.lng, myPos.lat, myPos.lng) >= 4) {
-          const cutoff = now - trailDurationSec * 1000;
-          trailHistoryRef.current[currentPlayerId] = [
-            ...list.filter((pt) => pt.at >= cutoff),
-            { lat: myPos.lat, lng: myPos.lng, at: now },
-          ].slice(-90);
-          setTrailVersion((v) => v + 1);
-        }
+    const stealthActiveNow =
+      stealthStillEnabled &&
+      myRole === 'hider' &&
+      measuredSpeed <= 2.6 &&
+      slowStealthSinceRef.current !== null &&
+      now - slowStealthSinceRef.current >= stealthStillDelaySec * 1000;
+
+    if (trailEnabled && !myCaughtRecord && isHuntPhase && !stealthActiveNow) {
+      const list = trailHistoryRef.current[currentPlayerId] || [];
+      const last = list[list.length - 1];
+      if (!last || distanceMeters(last.lat, last.lng, myPos.lat, myPos.lng) >= 4) {
+        const cutoff = now - trailDurationSec * 1000;
+        trailHistoryRef.current[currentPlayerId] = [
+          ...list.filter((pt) => pt.at >= cutoff),
+          { lat: myPos.lat, lng: myPos.lng, at: now },
+        ].slice(-90);
+        setTrailVersion((v) => v + 1);
       }
     }
   }, [
@@ -1296,15 +1529,29 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     myRole,
     myCaughtRecord,
     isHuntPhase,
+    myCrouchMode,
   ]);
+
+  // Resetear velocidad a 0 si pasan >4.5s sin movimiento
+  useEffect(() => {
+    if (!myPos) return;
+    const lastSample = speedSamplesRef.current[speedSamplesRef.current.length - 1];
+    if (lastSample && nowMs - lastSample.atMs > 4500 && mySpeedMps > 0) {
+      setMySpeedMps(0);
+      if (slowStealthSinceRef.current === null) {
+        slowStealthSinceRef.current = nowMs;
+      }
+    }
+  }, [nowMs, myPos, mySpeedMps]);
 
   const isMyStealthStill = Boolean(
     stealthStillEnabled &&
       myRole === 'hider' &&
       isHuntPhase &&
       !myCaughtRecord &&
-      lastMoveStepRef.current !== null &&
-      nowMs - lastMoveStepRef.current.atMs >= stealthStillDelaySec * 1000
+      mySpeedMps <= (myCrouchMode ? 2.3 : 1.85) &&
+      slowStealthSinceRef.current !== null &&
+      nowMs - slowStealthSinceRef.current >= stealthStillDelaySec * 1000
   );
 
   const antiCampElapsedSec =
@@ -1332,7 +1579,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     if (antiCampWarningSec !== null || isMyCampExposed) {
       hadAntiCampWarningRef.current = true;
     }
-  }, [antiCampWarningSec, isMyCampExposed]);
+    const isWarningNow = antiCampWarningSec !== null && !matchWinner && isHuntPhase && !myCaughtRecord;
+    if (isWarningNow && !prevAntiCampWarnRef.current) {
+      playAntiCampWarningSound();
+    }
+    prevAntiCampWarnRef.current = isWarningNow;
+
+    const isExposedNow = Boolean(isMyCampExposed && !matchWinner && isHuntPhase && !myCaughtRecord);
+    if (isExposedNow && !prevAntiCampExposedRef.current) {
+      playAntiCampExposedAlarm();
+    }
+    prevAntiCampExposedRef.current = isExposedNow;
+  }, [antiCampWarningSec, isMyCampExposed, matchWinner, isHuntPhase, myCaughtRecord]);
 
   useEffect(() => {
     if (!isMyCampExposed) {
@@ -1433,6 +1691,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         locationDisabled: joystickActive ? false : isMyLocationTampered,
         isStill: isMyStealthStill,
         campExposed: isMyCampExposed,
+        speedMps: mySpeedMps,
+        crouching: myCrouchMode,
+        batteryLevel: myBatteryState?.level,
+        batteryCharging: myBatteryState?.charging,
+        phoneOff: false,
       });
     };
 
@@ -1459,6 +1722,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     isMyStealthStill,
     isMyCampExposed,
     joystickActive,
+    mySpeedMps,
+    myCrouchMode,
+    myBatteryState?.level,
+    myBatteryState?.charging,
   ]);
 
   // Foto con el cazador: inicio automático (tras hunterPhotoDelaySec de cacería) + temporizador + eliminación al vencer
@@ -1490,29 +1757,65 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const photoChallengeExpiresMs = photoChallenge
     ? new Date(photoChallenge.expiresAt).getTime()
     : 0;
+  const photoReviewExpiresMs = photoChallenge
+    ? new Date(
+        photoChallenge.reviewExpiresAt ||
+          new Date(photoChallengeExpiresMs + 15000).toISOString()
+      ).getTime()
+    : 0;
   const photoChallengeRemainingSec =
     photoChallenge && !Number.isNaN(photoChallengeExpiresMs)
       ? Math.max(0, (photoChallengeExpiresMs - syncedNowMs) / 1000)
       : 0;
+  const photoReviewRemainingSec =
+    photoChallenge && !Number.isNaN(photoReviewExpiresMs)
+      ? Math.max(0, (photoReviewExpiresMs - syncedNowMs) / 1000)
+      : 0;
   const isPhotoChallengeActive = Boolean(
     photoChallenge && !matchWinner && photoChallengeRemainingSec > 0
   );
+  const isPhotoReviewPhase = Boolean(
+    photoChallenge &&
+      !matchWinner &&
+      photoChallengeRemainingSec <= 0 &&
+      photoReviewRemainingSec > 0
+  );
+  const isPhotoWindowOrReview = isPhotoChallengeActive || isPhotoReviewPhase;
   const myPhotoStatus = photoChallenge
     ? photoChallenge.completedBy?.[currentPlayerId]?.status ?? null
     : null;
+
+  const photoSubmittedOrAcceptedCount = useMemo(() => {
+    if (!photoChallenge) return 0;
+    return players.filter((p) => {
+      if ((match?.roles?.[p.id] ?? 'hider') !== 'hider' || caughtMap[p.id]) {
+        return false;
+      }
+      const st = photoChallenge.completedBy?.[p.id]?.status;
+      return (
+        st === 'submitted' ||
+        st === 'accepted' ||
+        Boolean(photoChallenge.proofs?.[p.id]?.dataUrl) ||
+        Boolean(photoProofs[`${photoChallenge.id}:${p.id}`]?.dataUrl)
+      );
+    }).length;
+  }, [photoChallenge, players, match?.roles, caughtMap, photoProofs]);
 
   useEffect(() => {
     if (!photoChallenge) return;
     if (lastPhotoChallengeIdRef.current !== photoChallenge.id) {
       lastPhotoChallengeIdRef.current = photoChallenge.id;
       photoTimeoutSentRef.current = null;
-      playPhotoChallengeAlert();
+      prevPhotoSubmittedCountRef.current = 0;
+      playPhotoChallengeAlert(myRole === 'seeker');
       if (document.visibilityState === 'hidden') {
         void sendBackgroundNotification(
-          '📸 ¡Reto: Foto con el cazador!',
+          myRole === 'seeker'
+            ? '📸 ¡Reto Foto! Prepárate'
+            : '📸 ¡Reto: Foto con el cazador!',
           myRole === 'hider'
-            ? `Tienes ${photoChallenge.windowSec} s para hacerte una foto con el buscador.`
-            : `Los fugitivos deben hacerse una foto contigo en ${photoChallenge.windowSec} s.`,
+            ? `Tienes ${photoChallenge.windowSec} s para hacerte una foto con un buscador.`
+            : `Los fugitivos deben enviarte su foto en ${photoChallenge.windowSec} s (+${photoChallenge.reviewExtraSec ?? 15}s revisión).`,
           'baliza-photo-challenge'
         );
       }
@@ -1520,11 +1823,44 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   }, [photoChallenge, myRole]);
 
   useEffect(() => {
+    if (!photoChallenge || matchWinner) return;
+    if (
+      myRole === 'seeker' &&
+      photoSubmittedOrAcceptedCount > prevPhotoSubmittedCountRef.current
+    ) {
+      playPhotoSubmittedAlert();
+    }
+    prevPhotoSubmittedCountRef.current = photoSubmittedOrAcceptedCount;
+  }, [photoChallenge, matchWinner, myRole, photoSubmittedOrAcceptedCount]);
+
+  useEffect(() => {
+    if (isPhotoReviewPhase && !prevPhotoReviewRef.current && !matchWinner) {
+      playPhotoReviewPhaseBeep();
+    }
+    prevPhotoReviewRef.current = isPhotoReviewPhase;
+  }, [isPhotoReviewPhase, matchWinner]);
+
+  useEffect(() => {
+    if (!photoChallenge || matchWinner || myRole !== 'hider') {
+      prevMyPhotoStatusRef.current = myPhotoStatus;
+      return;
+    }
+    if (
+      myPhotoStatus !== prevMyPhotoStatusRef.current &&
+      (myPhotoStatus === 'accepted' || myPhotoStatus === 'rejected')
+    ) {
+      playPhotoVerdictSound(myPhotoStatus === 'accepted');
+    }
+    prevMyPhotoStatusRef.current = myPhotoStatus;
+  }, [photoChallenge, matchWinner, myRole, myPhotoStatus]);
+
+  useEffect(() => {
     if (
       !photoChallenge ||
       matchWinner ||
       !isHuntPhase ||
       photoChallengeRemainingSec > 0 ||
+      photoReviewRemainingSec > 0 ||
       photoTimeoutSentRef.current === photoChallenge.id
     ) {
       return;
@@ -1534,7 +1870,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       .filter((p) => {
         const role = match?.roles?.[p.id] ?? 'hider';
         if (role !== 'hider' || caughtMap[p.id]) return false;
-        return photoChallenge.completedBy?.[p.id]?.status !== 'accepted';
+        const st = photoChallenge.completedBy?.[p.id]?.status;
+        // Solo se elimina si no envió foto o si el cazador la rechazó explícitamente
+        return st !== 'accepted' && st !== 'submitted';
       })
       .map((p) => p.id);
 
@@ -1559,6 +1897,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     matchWinner,
     isHuntPhase,
     photoChallengeRemainingSec,
+    photoReviewRemainingSec,
     players,
     match?.roles,
     caughtMap,
@@ -1688,7 +2027,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     isMyStealthStill,
   ]);
 
-  // Termómetro Frío / Caliente: distancia al rival activo más cercano sin revelar dirección
+  // Termómetro Frío / Caliente interactivo con calor 0-100%, tendencia y pulso térmico
   const hotColdInfo = useMemo(() => {
     if (!hotColdEnabled || !isHuntPhase || matchWinner || isSpectator || !myPos) return null;
     const now = Date.now();
@@ -1703,21 +2042,62 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       if (d < minDist) minDist = d;
     });
     if (!Number.isFinite(minDist)) return null;
-    if (minDist <= hotColdNearM) {
-      return { label: '¡Muy cerca!', tone: 'hot' as const, dist: minDist };
+
+    const maxRangeM = Math.max(hotColdNearM * 7, 140);
+    const heatPercent = Math.round(
+      Math.max(
+        0,
+        Math.min(
+          100,
+          (1 - Math.max(0, minDist - hotColdNearM * 0.5) / maxRangeM) * 100
+        )
+      )
+    );
+
+    if (minDist <= hotColdNearM * 0.75) {
+      return {
+        label: '🔥 ¡QUEMANDO!',
+        tone: 'burn' as const,
+        dist: minDist,
+        heatPercent: Math.max(90, heatPercent),
+      };
     }
-    if (minDist <= hotColdNearM * 3) {
-      return { label: 'Caliente', tone: 'warm' as const, dist: minDist };
+    if (minDist <= hotColdNearM * 1.8) {
+      return {
+        label: '🌶️ ¡Muy caliente!',
+        tone: 'hot' as const,
+        dist: minDist,
+        heatPercent,
+      };
     }
-    if (minDist <= hotColdNearM * 7) {
-      return { label: 'Templado', tone: 'mild' as const, dist: minDist };
+    if (minDist <= hotColdNearM * 3.5) {
+      return {
+        label: '☀️ Caliente',
+        tone: 'warm' as const,
+        dist: minDist,
+        heatPercent,
+      };
     }
-    return { label: 'Helado', tone: 'cold' as const, dist: minDist };
+    if (minDist <= hotColdNearM * 6) {
+      return {
+        label: '💨 Templado',
+        tone: 'mild' as const,
+        dist: minDist,
+        heatPercent,
+      };
+    }
+    return {
+      label: '❄️ Helado',
+      tone: 'cold' as const,
+      dist: minDist,
+      heatPercent,
+    };
   }, [
     hotColdEnabled,
     hotColdNearM,
     isHuntPhase,
     matchWinner,
+    isSpectator,
     myPos,
     players,
     currentPlayerId,
@@ -1726,6 +2106,36 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     myRole,
     otherLocations,
   ]);
+
+  useEffect(() => {
+    if (!hotColdInfo) {
+      prevHotColdDistRef.current = null;
+      return;
+    }
+    const prev = prevHotColdDistRef.current;
+    if (prev !== null) {
+      const delta = hotColdInfo.dist - prev;
+      if (delta <= -2.5) setHotColdTrend('approaching');
+      else if (delta >= 2.5) setHotColdTrend('receding');
+      else setHotColdTrend('steady');
+    }
+    prevHotColdDistRef.current = hotColdInfo.dist;
+
+    if (!thermalSoundOn) return;
+    const intervalMs =
+      hotColdInfo.heatPercent >= 82
+        ? 550
+        : hotColdInfo.heatPercent >= 55
+        ? 1050
+        : hotColdInfo.heatPercent >= 30
+        ? 1900
+        : 3200;
+    const now = Date.now();
+    if (now - lastThermalTickAtRef.current >= intervalMs) {
+      lastThermalTickAtRef.current = now;
+      playThermalTick(hotColdInfo.heatPercent / 100);
+    }
+  }, [hotColdInfo, nowMs, thermalSoundOn]);
 
   // Pistas periódicas del modo Juego clásico: revelan ubicación actual en mapa de fugitivos (y buscador si se marca)
   useEffect(() => {
@@ -1784,7 +2194,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       }
     });
 
-    playRadarSweepPing(revealedHiders + revealedSeekers);
+    playClassicHintChime();
 
     if (bestLoc && myPos && Number.isFinite(bestDist)) {
       const target = bestLoc as { lat: number; lng: number };
@@ -1847,6 +2257,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         (hiderStats.totalHiders + infectedCount > 1 &&
           hiderStats.activeHiders === 1))
   );
+
+  useEffect(() => {
+    if (isPanicActive && !prevPanicActiveRef.current && !matchWinner) {
+      playPanicEndgameSiren();
+    }
+    prevPanicActiveRef.current = isPanicActive;
+  }, [isPanicActive, matchWinner]);
   const panicPulseBucket = Math.floor(huntElapsedSec / panicPingIntervalSec);
   const panicTargetDistM = useMemo(() => {
     if (!isPanicActive || myRole !== 'seeker' || !myPos) return null;
@@ -1865,10 +2282,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const modifierCountdowns = useMemo(() => {
     const stealthRemainingSec =
       stealthStillEnabled && !isSpectator && myRole === 'hider' && !isMyStealthStill
-        ? isHuntPhase && lastMoveStepRef.current !== null
+        ? isHuntPhase && slowStealthSinceRef.current !== null && mySpeedMps <= 2.6
           ? Math.max(
               0,
-              stealthStillDelaySec - (nowMs - lastMoveStepRef.current.atMs) / 1000
+              stealthStillDelaySec - (nowMs - slowStealthSinceRef.current) / 1000
             )
           : stealthStillDelaySec
         : null;
@@ -1892,7 +2309,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       hunterPhotoDelaySec,
       isPhotoChallengeActive,
       photoChallengeRemainingSec,
-      hasPhotoChallengeFinished: Boolean(photoChallenge && !isPhotoChallengeActive),
+      isPhotoReviewPhase,
+      photoReviewRemainingSec,
+      hasPhotoChallengeFinished: Boolean(photoChallenge && !isPhotoWindowOrReview),
       classicHintsEnabled,
       classicHintIntervalSec,
       classicHintRevealRemainingSec: Math.max(
@@ -1930,6 +2349,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     hunterPhotoDelaySec,
     isPhotoChallengeActive,
     photoChallengeRemainingSec,
+    isPhotoReviewPhase,
+    photoReviewRemainingSec,
+    isPhotoWindowOrReview,
     photoChallenge,
     classicHintsEnabled,
     classicHintIntervalSec,
@@ -1946,6 +2368,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     stealthStillEnabled,
     isMyStealthStill,
     stealthStillDelaySec,
+    mySpeedMps,
     antiCampEnabled,
     antiCampEliminate,
     isMyCampExposed,
@@ -2129,6 +2552,48 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     peerLocationStatuses,
   ]);
 
+  const batteryOrOfflineAlerts = useMemo(() => {
+    if (matchWinner || !hasMatchStarted) return [];
+    const alerts: Array<{ id: string; name: string; kind: 'battery' | 'offline'; detail: string }> = [];
+    players.forEach((p) => {
+      if (p.id === currentPlayerId || caughtMap[p.id] || isBotPlayerId(p.id)) return;
+      const loc = otherLocations[p.id];
+      if (!loc) return;
+      const ageMs = nowMs - loc.updatedAt;
+      if (loc.phoneOff || (isHuntPhase && ageMs > 28000)) {
+        alerts.push({
+          id: p.id,
+          name: p.name,
+          kind: 'offline',
+          detail: loc.phoneOff ? 'Apagó el móvil' : 'Sin señal',
+        });
+      } else if (
+        typeof loc.batteryLevel === 'number' &&
+        loc.batteryLevel <= 5 &&
+        !loc.batteryCharging &&
+        ageMs <= 45000
+      ) {
+        alerts.push({
+          id: p.id,
+          name: p.name,
+          kind: 'battery',
+          detail: `${loc.batteryLevel}% batería`,
+        });
+      }
+    });
+    return alerts;
+  }, [matchWinner, hasMatchStarted, players, currentPlayerId, caughtMap, otherLocations, nowMs, isHuntPhase]);
+
+  useEffect(() => {
+    const newKeys = batteryOrOfflineAlerts.filter(
+      (a) => !alertedBatteryOfflineRef.current.has(`${a.id}:${a.kind}`)
+    );
+    if (newKeys.length > 0) {
+      newKeys.forEach((a) => alertedBatteryOfflineRef.current.add(`${a.id}:${a.kind}`));
+      playLowBatteryWarning();
+    }
+  }, [batteryOrOfflineAlerts]);
+
   const fitZonePanoramic = (
     map: L.Map,
     lat: number,
@@ -2220,6 +2685,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       tileLayer.setUrl(nextSpec.url);
     });
 
+    const stormRenderer = L.svg({ padding: 1.2 }).addTo(map);
     const trailGroup = L.layerGroup().addTo(map);
     const stormGroup = L.layerGroup().addTo(map);
     const beaconGroup = L.layerGroup().addTo(map);
@@ -2239,6 +2705,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         96
       ),
       {
+        renderer: stormRenderer,
         color: 'transparent',
         weight: 0,
         fillColor: '#6D28D9',
@@ -2250,6 +2717,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     const borderCircle = L.circle(
       [initialSnap.currentLat, initialSnap.currentLng],
       {
+        renderer: stormRenderer,
         radius: initialSnap.currentRadius,
         color: '#7C3AED',
         weight: 3.5,
@@ -2258,7 +2726,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       }
     ).addTo(stormGroup);
 
+    const handleMapViewportSync = () => {
+      updateZoneEdgeIndicator();
+      stormMaskRef.current?.redraw();
+      stormBorderRef.current?.redraw();
+    };
+
     mapRef.current = map;
+    stormRendererRef.current = stormRenderer;
     fitZonePanoramic(
       map,
       initialSnap.currentLat,
@@ -2269,7 +2744,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     map.on('dragstart', () => {
       setSpectatorFollowId(null);
     });
-    map.on('move zoom resize', updateZoneEdgeIndicator);
+    map.on('move zoom moveend zoomend resize', handleMapViewportSync);
     trailLayerRef.current = trailGroup;
     stormMaskRef.current = maskPoly;
     stormBorderRef.current = borderCircle;
@@ -2284,16 +2759,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
     const observer = new ResizeObserver(() => {
       map.invalidateSize();
-      updateZoneEdgeIndicator();
+      handleMapViewportSync();
     });
     observer.observe(mapContainerRef.current);
 
     return () => {
       unsubscribePrefs();
       observer.disconnect();
-      map.off('move zoom resize', updateZoneEdgeIndicator);
+      map.off('move zoom moveend zoomend resize', handleMapViewportSync);
       map.remove();
       mapRef.current = null;
+      stormRendererRef.current = null;
       trailLayerRef.current = null;
       stormMaskRef.current = null;
       stormBorderRef.current = null;
@@ -2372,50 +2848,37 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
         const pos = myPosRef.current;
 
-        // Actualizar niebla de guerra en el mapa si el Modo Niebla está activo
+        // Pulso Fantasma: anillo de sensor cian alrededor del jugador manteniendo legible el mapa
         const fogGroup = fogLayerRef.current;
         const fogCfg = fogConfigRef.current;
         if (fogGroup) {
+          if (fogMaskRef.current) {
+            fogGroup.removeLayer(fogMaskRef.current);
+            fogMaskRef.current = null;
+          }
           if (
             fogCfg.enabled &&
             isPhaseActiveForEffectsRef.current &&
             pos &&
             !isSpectatorRef.current
           ) {
-            const rings = getStormMaskRings(pos.lat, pos.lng, fogCfg.radiusM, 64);
-            if (!fogMaskRef.current) {
-              fogMaskRef.current = L.polygon(rings, {
-                color: 'transparent',
-                weight: 0,
-                fillColor: '#0F172A',
-                fillOpacity: 0.93,
-                interactive: false,
-              }).addTo(fogGroup);
-            } else {
-              fogMaskRef.current.setLatLngs(rings);
-            }
             if (!fogCircleRef.current) {
               fogCircleRef.current = L.circle([pos.lat, pos.lng], {
                 radius: fogCfg.radiusM,
-                color: '#94A3B8',
+                color: '#06B6D4',
                 weight: 2,
-                dashArray: '5, 5',
-                fill: false,
+                dashArray: '6, 5',
+                fillColor: '#06B6D4',
+                fillOpacity: 0.06,
                 interactive: false,
               }).addTo(fogGroup);
             } else {
               fogCircleRef.current.setLatLng([pos.lat, pos.lng]);
               fogCircleRef.current.setRadius(fogCfg.radiusM);
             }
-          } else {
-            if (fogMaskRef.current) {
-              fogGroup.removeLayer(fogMaskRef.current);
-              fogMaskRef.current = null;
-            }
-            if (fogCircleRef.current) {
-              fogGroup.removeLayer(fogCircleRef.current);
-              fogCircleRef.current = null;
-            }
+          } else if (fogCircleRef.current) {
+            fogGroup.removeLayer(fogCircleRef.current);
+            fogCircleRef.current = null;
           }
         }
 
@@ -2533,12 +2996,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Dibujar Baliza de Extracción en el mapa
+  // Dibujar Baliza de Extracción (buscadores y espectadores la ven antes para poder protegerla; fugitivos solo al desbloquearse)
   useEffect(() => {
     const beaconGroup = beaconLayerRef.current;
     if (!beaconGroup) return;
     beaconGroup.clearLayers();
     if (!extractionBeacon || !isHuntPhase) return;
+    if (myRole === 'hider' && !isSpectator && !isBeaconUnlocked) return;
 
     const ringColor = isBeaconUnlocked ? '#059669' : '#D97706';
     L.circle([extractionBeacon.lat, extractionBeacon.lng], {
@@ -2547,13 +3011,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       weight: 2.5,
       dashArray: isBeaconUnlocked ? undefined : '6, 5',
       fillColor: ringColor,
-      fillOpacity: isBeaconUnlocked ? 0.22 : 0.08,
+      fillOpacity: isBeaconUnlocked ? 0.22 : 0.1,
       interactive: false,
     }).addTo(beaconGroup);
 
     const labelText = isBeaconUnlocked
       ? 'BALIZA ACTIVA'
-      : `Baliza en ${formatDurationSec(beaconUnlockRemainingSec)}`;
+      : `Futura Baliza (${formatDurationSec(beaconUnlockRemainingSec)})`;
 
     const icon = L.divIcon({
       className: 'baliza-extraction-marker',
@@ -2569,7 +3033,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       icon,
       interactive: false,
     }).addTo(beaconGroup);
-  }, [extractionBeacon, isHuntPhase, isBeaconUnlocked, Math.floor(beaconUnlockRemainingSec)]);
+  }, [
+    extractionBeacon,
+    isHuntPhase,
+    isBeaconUnlocked,
+    myRole,
+    isSpectator,
+    Math.floor(beaconUnlockRemainingSec),
+  ]);
 
   // Dibujar huellas visibles (Modo Rastro)
   useEffect(() => {
@@ -2713,6 +3184,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             (classicHintsIncludeSeeker && otherRole === 'seeker'))
       );
 
+      const isSpeedExposed = Boolean(fogEnabled && (loc.speedMps ?? 0) >= 2.8);
+
       if (
         !shouldPlayerBeVisibleOnMap({
           isSpectator,
@@ -2720,10 +3193,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           otherRole,
           hidersCanSeeSeekers,
           seekersCanSeeHiders,
+          hidersCanSeeHiders: Boolean(room.rules.hidersCanSeeHiders),
+          isPhotoChallengeActive: isPhotoWindowOrReview,
           stormExposed: Boolean(loc.stormExposed),
           isLocOff,
           isCampExposed,
           isClassicHintRevealed,
+          isSpeedExposed,
           fogEnabled,
           distanceToOtherM: distToOtherM,
           fogRadiusM,
@@ -2734,6 +3210,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
       const allowedByRule =
         isSpectator ||
+        (myRole === 'seeker' && otherRole === 'seeker') ||
+        (myRole === 'hider' &&
+          otherRole === 'hider' &&
+          Boolean(room.rules.hidersCanSeeHiders)) ||
+        (isPhotoWindowOrReview && otherRole === 'seeker') ||
         (myRole === 'hider' && otherRole === 'seeker' && hidersCanSeeSeekers) ||
         (myRole === 'seeker' && otherRole === 'hider' && seekersCanSeeHiders);
 
@@ -2744,6 +3225,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         ? '#D97706'
         : loc.stormExposed
         ? '#7C3AED'
+        : isSpeedExposed
+        ? '#06B6D4'
         : !allowedByRule && isClassicHintRevealed
         ? otherRole === 'seeker'
           ? '#E11D48'
@@ -2763,12 +3246,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ? `${p.name} · Quieto`
           : loc.stormExposed
           ? '¡En tormenta!'
+          : isSpeedExposed
+          ? `⚡ ${p.name} corriendo`
           : !allowedByRule && isClassicHintRevealed
           ? otherRole === 'seeker'
             ? '🧭 Buscador'
             : `🧭 ${p.name}`
           : otherRole === 'seeker'
-          ? 'Buscador'
+          ? `Buscador · ${p.name}`
           : p.name
       );
       const safeEmoji = escapeHtml(p.emoji);
@@ -2860,6 +3345,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     spectatorFollowId,
     hidersCanSeeSeekers,
     seekersCanSeeHiders,
+    room.rules.hidersCanSeeHiders,
+    isPhotoWindowOrReview,
     caughtMap,
     locationGuardEnabled,
     peerLocationStatuses,
@@ -3723,7 +4210,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             at: new Date().toISOString(),
           });
           if (idx === 0) {
-            void onSetPhotoChallengeStatus(photoChallenge.id, b.id, 'accepted');
+            void onSetPhotoChallengeStatus(
+              photoChallenge.id,
+              b.id,
+              'submitted',
+              undefined,
+              b.name
+            );
           }
         }
       });
@@ -3846,6 +4339,89 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     }, 3600);
   };
 
+  // Efectos de sonido para Sigilo activo/roto, Contratos y Habilidades activadas en sala
+  useEffect(() => {
+    const activeNow = Boolean(
+      stealthStillEnabled &&
+        isHuntPhase &&
+        !matchWinner &&
+        !myCaughtRecord &&
+        myRole === 'hider' &&
+        isMyStealthStill
+    );
+    if (activeNow && !prevStealthActiveRef.current) {
+      playStealthEngageSound();
+    } else if (!activeNow && prevStealthActiveRef.current && isHuntPhase && !matchWinner && !myCaughtRecord) {
+      playStealthBreakSound();
+    }
+    prevStealthActiveRef.current = activeNow;
+  }, [stealthStillEnabled, isHuntPhase, matchWinner, myCaughtRecord, myRole, isMyStealthStill]);
+
+  useEffect(() => {
+    if (!contractHuntEnabled || !isHuntPhase || matchWinner || myRole !== 'seeker' || isSpectator) {
+      prevContractTargetIdRef.current = myContractTargetId;
+      prevContractsCompletedRef.current = myContractsCompleted;
+      return;
+    }
+    if (myContractsCompleted > prevContractsCompletedRef.current) {
+      playContractCompletedFanfare();
+    } else if (myContractTargetId && myContractTargetId !== prevContractTargetIdRef.current) {
+      playContractAssignedChime();
+    }
+    prevContractsCompletedRef.current = myContractsCompleted;
+    prevContractTargetIdRef.current = myContractTargetId;
+  }, [
+    contractHuntEnabled,
+    isHuntPhase,
+    matchWinner,
+    myRole,
+    isSpectator,
+    myContractTargetId,
+    myContractsCompleted,
+  ]);
+
+  useEffect(() => {
+    const decoys = match?.activeDecoys || [];
+    const cloaks = match?.activeCloaks || {};
+    const uses = match?.abilityUses || {};
+
+    if (seenRemoteDecoyIdsRef.current === null) {
+      seenRemoteDecoyIdsRef.current = new Set(decoys.map((d) => d.id));
+      seenRemoteCloakValsRef.current = { ...cloaks };
+      seenRemoteAbilityUsesRef.current = { ...uses };
+      return;
+    }
+
+    const prevDecoyIds = seenRemoteDecoyIdsRef.current;
+    const prevCloaks = seenRemoteCloakValsRef.current || {};
+    const prevUses = seenRemoteAbilityUsesRef.current || {};
+
+    const newDecoy = decoys.find(
+      (d) => !prevDecoyIds.has(d.id) && d.ownerPlayerId !== currentPlayerId
+    );
+    const newCloakOwner = Object.keys(cloaks).find(
+      (pid) => pid !== currentPlayerId && cloaks[pid] && cloaks[pid] !== prevCloaks[pid]
+    );
+    const anyRemoteUseInc = Object.keys(uses).some(
+      (pid) => pid !== currentPlayerId && (uses[pid] ?? 0) > (prevUses[pid] ?? 0)
+    );
+
+    seenRemoteDecoyIdsRef.current = new Set(decoys.map((d) => d.id));
+    seenRemoteCloakValsRef.current = { ...cloaks };
+    seenRemoteAbilityUsesRef.current = { ...uses };
+
+    if (!isHuntPhase || matchWinner) return;
+    if (Date.now() - lastLocalAbilitySoundAtRef.current < 350) return;
+
+    if (newDecoy) {
+      playAbilitySound('decoy');
+    } else if (newCloakOwner) {
+      playAbilitySound('cloak');
+    } else if (anyRemoteUseInc) {
+      playAbilitySound('scan');
+    }
+  }, [match?.activeDecoys, match?.activeCloaks, match?.abilityUses, currentPlayerId, isHuntPhase, matchWinner]);
+
   const handleUseAbility = async (
     kind: 'decoy' | 'cloak' | 'sonar' | 'scan'
   ) => {
@@ -3870,14 +4446,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           )
         : true;
       if (!ok) return;
+      lastLocalAbilitySoundAtRef.current = Date.now();
       recordAbilityUsed();
       triggerHaptic([24, 30, 24]);
 
       if (kind === 'decoy') {
         usedAbilityKindsRef.current.decoy = true;
+        playAbilitySound('decoy');
         triggerAbilityToast('🎭 Señuelo desplegado (25 s).');
       } else if (kind === 'cloak') {
         usedAbilityKindsRef.current.cloak = true;
+        playAbilitySound('cloak');
         triggerAbilityToast('🫥 Silencio de radar activo (20 s).');
       } else if (kind === 'sonar') {
         lastTechAbilityAtMsRef.current = Date.now();
@@ -3926,7 +4505,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           radarSweepOriginsRef.current = [{ lat: myPos.lat, lng: myPos.lng }];
           radarSweepStartMsRef.current = now;
           setRadarBlips(found);
-          playRadarSweepPing(found.length);
+          playAbilitySound('sonar', found.length);
           triggerAbilityToast(
             found.length > 0
               ? `📡 Sonar detectó ${found.length} señal(es) en ${range}m.`
@@ -3936,7 +4515,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       } else if (kind === 'scan') {
         lastTechAbilityAtMsRef.current = Date.now();
         setQuickScanUntilMs(syncedNowMs + 7000);
-        playRadarSweepPing(1);
+        playAbilitySound('scan');
         triggerAbilityToast('⚡ Rastreo rápido activo (7 s).');
       }
     } finally {
@@ -4187,6 +4766,20 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         aria-label="Mapa en vivo de la partida"
       />
 
+      {/* Viñeta térmica pulsante cuando el rival está muy cerca en Frío / Caliente */}
+      {hotColdInfo && hotColdInfo.heatPercent >= 75 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-10 animate-pulse"
+          style={{
+            boxShadow:
+              hotColdInfo.tone === 'burn'
+                ? 'inset 0 0 70px 16px rgba(225, 29, 72, 0.55)'
+                : 'inset 0 0 54px 10px rgba(249, 115, 22, 0.42)',
+          }}
+        />
+      )}
+
       {/* Cabecera flotante mínima (prioridad total al mapa) */}
       <header className="pointer-events-none relative z-20 px-2 pt-2 sm:px-4 sm:pt-3">
         <div className="pointer-events-auto mx-auto max-w-xl space-y-1">
@@ -4425,11 +5018,30 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   : 'Calculando resultado...'}
               </span>
             </div>
-          ) : isPhotoChallengeActive && photoChallenge ? (
+          ) : batteryOrOfflineAlerts.length > 0 ? (
+            <div
+              role="alert"
+              className="flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/95 px-2.5 py-1 text-[11px] font-semibold text-amber-950 shadow-sm"
+            >
+              <span aria-hidden="true">
+                {batteryOrOfflineAlerts[0].kind === 'offline' ? '📵' : '🪫'}
+              </span>
+              <span className="truncate">
+                {batteryOrOfflineAlerts
+                  .map((a) => `${a.name} (${a.detail})`)
+                  .join(' · ')}
+              </span>
+            </div>
+          ) : isPhotoWindowOrReview && photoChallenge ? (
             <div
               role="status"
               className={`flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold shadow-sm ${
-                myRole === 'hider' && !myCaughtRecord && myPhotoStatus !== 'accepted'
+                isPhotoReviewPhase
+                  ? 'border border-indigo-200 bg-indigo-50/95 text-indigo-950'
+                  : myRole === 'hider' &&
+                    !myCaughtRecord &&
+                    myPhotoStatus !== 'accepted' &&
+                    myPhotoStatus !== 'submitted'
                   ? 'border border-amber-200 bg-amber-50/95 text-amber-950'
                   : 'border border-slate-200 bg-white/95 text-slate-900'
               }`}
@@ -4437,10 +5049,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
               <span className="flex items-center gap-1.5 min-w-0 truncate">
                 <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">
-                  {myRole === 'seeker'
+                  {isPhotoReviewPhase
+                    ? myRole === 'seeker'
+                      ? `Revisa las fotos · ${Math.ceil(photoReviewRemainingSec)}s`
+                      : myPhotoStatus === 'rejected'
+                      ? `Foto rechazada · Reenvía (${Math.ceil(photoReviewRemainingSec)}s)`
+                      : `Revisión del cazador · ${Math.ceil(photoReviewRemainingSec)}s`
+                    : myRole === 'seeker'
                     ? `Reto foto · ${Math.ceil(photoChallengeRemainingSec)}s`
                     : myPhotoStatus === 'accepted'
-                    ? `Foto enviada (${Math.ceil(photoChallengeRemainingSec)}s)`
+                    ? `Foto aceptada ✅ (${Math.ceil(photoChallengeRemainingSec)}s)`
+                    : myPhotoStatus === 'submitted'
+                    ? `Foto enviada · En revisión (${Math.ceil(photoChallengeRemainingSec)}s)`
                     : myPhotoStatus === 'rejected'
                     ? `Foto rechazada · Repítela (${Math.ceil(photoChallengeRemainingSec)}s)`
                     : `Selfie con cazador (${Math.ceil(photoChallengeRemainingSec)}s)`}
@@ -4449,10 +5069,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
               {myRole === 'hider' &&
                 !myCaughtRecord &&
-                myPhotoStatus !== 'accepted' && (
+                myPhotoStatus !== 'accepted' &&
+                (isPhotoChallengeActive || myPhotoStatus === 'rejected') && (
                   <label className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800 shrink-0">
                     <Camera className="h-3 w-3" aria-hidden="true" />
-                    <span>{photoUploading ? 'Subiendo...' : 'Hacer foto'}</span>
+                    <span>
+                      {photoUploading
+                        ? 'Subiendo...'
+                        : myPhotoStatus === 'submitted'
+                        ? 'Cambiar'
+                        : 'Hacer foto'}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
@@ -4466,6 +5093,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                         setPhotoUploading(true);
                         try {
                           const dataUrl = await compressSelfieFile(file);
+                          playCameraShutterSound();
                           const proof: PhotoProofPayload = {
                             challengeId: photoChallenge.id,
                             playerId: currentPlayerId,
@@ -4481,7 +5109,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           await onSetPhotoChallengeStatus(
                             photoChallenge.id,
                             currentPlayerId,
-                            'accepted'
+                            'submitted',
+                            dataUrl,
+                            currentPlayer?.name || 'Jugador'
                           );
                         } finally {
                           setPhotoUploading(false);
@@ -4497,13 +5127,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   onClick={() => setShowPhotoModal(true)}
                   className="min-h-[28px] rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white hover:bg-slate-800 shrink-0"
                 >
-                  Fotos (
-                  {
-                    Object.values(photoChallenge.completedBy || {}).filter(
-                      (s) => s.status === 'accepted'
-                    ).length
-                  }
-                  /{hiderStats.activeHiders})
+                  Fotos ({photoSubmittedOrAcceptedCount}/{hiderStats.activeHiders})
                 </button>
               )}
             </div>
@@ -4576,14 +5200,27 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 </span>
               )}
             </div>
-          ) : !matchWinner && isHuntPhase && isBeaconUnlocked && extractionBeacon ? (
+          ) : !matchWinner && isHuntPhase && extractionBeacon && (isBeaconUnlocked || myRole === 'seeker') ? (
             <div
               role="status"
-              className="inline-flex max-w-full items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-2.5 py-1 text-[11px] font-semibold text-emerald-950 shadow-sm"
+              className={`inline-flex max-w-full items-center gap-2 rounded-xl border px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
+                isBeaconUnlocked
+                  ? 'border-emerald-200 bg-emerald-50/95 text-emerald-950'
+                  : 'border-amber-200 bg-amber-50/95 text-amber-950'
+              }`}
             >
-              <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              <Radio
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isBeaconUnlocked ? 'text-emerald-600' : 'text-amber-600'
+                }`}
+                aria-hidden="true"
+              />
               <span className="truncate">
-                {myRole === 'hider' ? `Baliza ${beaconHoldSec}s` : 'Vigila baliza'}
+                {isBeaconUnlocked
+                  ? myRole === 'hider'
+                    ? `Baliza ${beaconHoldSec}s`
+                    : 'Vigila baliza'
+                  : `Protege futura baliza (${formatDurationSec(beaconUnlockRemainingSec)})`}
               </span>
               {beaconDistanceMeters !== null && (
                 <span className="font-mono tabular-nums shrink-0">
@@ -4620,18 +5257,49 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           ) : !matchWinner && isHuntPhase && hotColdInfo ? (
             <div
               role="status"
-              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
-                hotColdInfo.tone === 'hot'
+              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
+                hotColdInfo.tone === 'burn'
                   ? 'bg-rose-600 text-white'
+                  : hotColdInfo.tone === 'hot'
+                  ? 'bg-orange-500 text-white'
                   : hotColdInfo.tone === 'warm'
                   ? 'bg-amber-400 text-slate-950'
                   : 'border border-slate-200 bg-white/95 text-slate-800'
               }`}
             >
-              <span aria-hidden="true">
-                {hotColdInfo.tone === 'cold' ? '❄️' : '🌡️'}
-              </span>
-              <span>{hotColdInfo.label}</span>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="truncate">{hotColdInfo.label}</span>
+                <div className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-black/20">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${hotColdInfo.heatPercent}%`,
+                      background:
+                        'linear-gradient(90deg, #38BDF8 0%, #FACC15 55%, #F43F5E 100%)',
+                    }}
+                  />
+                </div>
+                <span className="font-mono text-[10px] tabular-nums shrink-0">
+                  {hotColdTrend === 'approaching'
+                    ? '📈'
+                    : hotColdTrend === 'receding'
+                    ? '📉'
+                    : '•'}{' '}
+                  {Math.round(hotColdInfo.dist)}m
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setThermalSoundOn((v) => !v)}
+                aria-label={thermalSoundOn ? 'Silenciar pulso térmico' : 'Activar pulso térmico'}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-black/15 hover:bg-black/25"
+              >
+                {thermalSoundOn ? (
+                  <Volume2 className="h-3 w-3" />
+                ) : (
+                  <VolumeX className="h-3 w-3 opacity-70" />
+                )}
+              </button>
             </div>
           ) : null}
 
@@ -4853,9 +5521,40 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 !myCaughtRecord &&
                 abilitiesEnabled &&
                 !(allowTestJoystick && joystickActive) && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {myRole === 'hider' ? (
                       <>
+                        {stealthStillEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMyCrouchMode((prev) => {
+                                const next = !prev;
+                                playStealthToggleSound(next);
+                                if (next && slowStealthSinceRef.current === null) {
+                                  slowStealthSinceRef.current = Date.now();
+                                }
+                                return next;
+                              });
+                            }}
+                            title="Caminar despacio / modo sigilo"
+                            className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold shadow-sm backdrop-blur-xs transition-colors ${
+                              isMyStealthStill
+                                ? 'border-emerald-500 bg-emerald-600 text-white'
+                                : myCrouchMode
+                                ? 'border-amber-300 bg-amber-50/95 text-amber-950'
+                                : 'border-slate-200 bg-white/95 text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span>
+                              {isMyStealthStill
+                                ? '🥷 Sigilo ON'
+                                : myCrouchMode
+                                ? '🥷 Sigilo...'
+                                : '🥷 Paso sigilo'}
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={abilityBusy || abilitiesRemaining <= 0}
@@ -5051,14 +5750,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                     isMyStealthStill ||
                     classicHintsEnabled) && (
                     <div className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-500 flex flex-wrap gap-x-2 gap-y-0.5">
-                      {extractionBeacon && !isBeaconUnlocked && isHuntPhase && (
-                        <span className="font-semibold text-slate-700">
-                          🚩 {formatDurationSec(beaconUnlockRemainingSec)}
-                          {beaconDistanceMeters !== null
-                            ? ` · ${Math.round(beaconDistanceMeters)}m`
-                            : ''}
-                        </span>
-                      )}
+                      {extractionBeacon &&
+                        !isBeaconUnlocked &&
+                        isHuntPhase &&
+                        (myRole === 'seeker' || isSpectator) && (
+                          <span className="font-semibold text-slate-700">
+                            🚩 {formatDurationSec(beaconUnlockRemainingSec)}
+                            {beaconDistanceMeters !== null
+                              ? ` · ${Math.round(beaconDistanceMeters)}m`
+                              : ''}
+                          </span>
+                        )}
                       {classicHintsEnabled && isHuntPhase && (
                         <span>
                           🧭{' '}
@@ -5072,10 +5774,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           s
                         </span>
                       )}
-                      {fogEnabled && <span>🌑 {fogRadiusM}m</span>}
+                      {fogEnabled && <span>⚡ Pulso {fogRadiusM}m</span>}
                       {radarEnabled && <span>📡 {radarIntervalSec}s</span>}
                       {trailEnabled && <span>👣 {trailDurationSec}s</span>}
-                      {isMyStealthStill && <span>🥷 Sigilo</span>}
+                      {isMyStealthStill && <span>🥷 Sigilo ON</span>}
                     </div>
                   )}
                 </div>
@@ -5317,6 +6019,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                                       · GPS apagado
                                     </span>
                                   )}
+                                  {(() => {
+                                    const bAlert = batteryOrOfflineAlerts.find(
+                                      (a) => a.id === p.id
+                                    );
+                                    if (!bAlert) return null;
+                                    return (
+                                      <span className="text-amber-700 font-semibold ml-1">
+                                        · {bAlert.kind === 'offline' ? '📵' : '🪫'}{' '}
+                                        {bAlert.detail}
+                                      </span>
+                                    );
+                                  })()}
                                   {!isBotPlayerId(p.id) &&
                                     typeof playerLatencies[p.id] === 'number' && (
                                       <span
@@ -5558,7 +6272,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                         (isHost || myRole === 'seeker') &&
                         isHuntPhase &&
                         !matchWinner &&
-                        !isPhotoChallengeActive && (
+                        !isPhotoWindowOrReview && (
                           <button
                             type="button"
                             onClick={() => void onStartPhotoChallenge(hunterPhotoWindowSec)}
@@ -6345,6 +7059,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             recapRoutes={recapRoutes}
             activeZones={activeZones}
             matchDurationSec={recapMatchDurationSec}
+            matchStartedAt={match?.startedAt}
+            rouletteDurationMs={match?.rouletteDurationMs ?? 0}
             playerCosmetics={effectivePlayerCosmetics}
             achievementContext={{
               antiCampEliminate,
@@ -6439,7 +7155,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 .filter((p) => (match?.roles?.[p.id] ?? 'hider') === 'hider' && !caughtMap[p.id])
                 .map((p) => {
                   const sub = photoChallenge.completedBy?.[p.id];
-                  const proof = photoProofs[`${photoChallenge.id}:${p.id}`];
+                  const proofDataUrl =
+                    photoProofs[`${photoChallenge.id}:${p.id}`]?.dataUrl ||
+                    photoChallenge.proofs?.[p.id]?.dataUrl;
                   return (
                     <div key={p.id} className="p-4 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -6450,40 +7168,65 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                           className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                             sub?.status === 'accepted'
                               ? 'bg-emerald-50 text-emerald-700'
+                              : sub?.status === 'submitted'
+                              ? 'bg-indigo-50 text-indigo-700'
                               : sub?.status === 'rejected'
                               ? 'bg-rose-50 text-rose-700'
                               : 'bg-amber-50 text-amber-800'
                           }`}
                         >
                           {sub?.status === 'accepted'
-                            ? 'Completada'
+                            ? 'Aceptada'
+                            : sub?.status === 'submitted'
+                            ? 'Enviada (por revisar)'
                             : sub?.status === 'rejected'
                             ? 'Rechazada'
                             : 'Pendiente'}
                         </span>
                       </div>
-                      {proof?.dataUrl && (
+                      {proofDataUrl && (
                         <img
-                          src={proof.dataUrl}
+                          src={proofDataUrl}
                           alt={`Foto de ${p.name}`}
                           className="w-full max-h-52 rounded-xl object-cover border border-slate-200"
                         />
                       )}
-                      {!isSpectator && sub?.status === 'accepted' && isPhotoChallengeActive && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onSetPhotoChallengeStatus(
-                              photoChallenge.id,
-                              p.id,
-                              'rejected'
-                            )
-                          }
-                          className="w-full min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                        >
-                          Rechazar foto
-                        </button>
-                      )}
+                      {!isSpectator &&
+                        isPhotoWindowOrReview &&
+                        (sub?.status === 'submitted' || sub?.status === 'accepted') && (
+                          <div className="flex items-center gap-2">
+                            {sub?.status === 'submitted' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playPhotoVerdictSound(true);
+                                  void onSetPhotoChallengeStatus(
+                                    photoChallenge.id,
+                                    p.id,
+                                    'accepted'
+                                  );
+                                }}
+                                className="flex-1 min-h-[38px] rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                ✅ Aceptar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playPhotoVerdictSound(false);
+                                void onSetPhotoChallengeStatus(
+                                  photoChallenge.id,
+                                  p.id,
+                                  'rejected'
+                                );
+                              }}
+                              className="flex-1 min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                            >
+                              ❌ Rechazar
+                            </button>
+                          </div>
+                        )}
                     </div>
                   );
                 })}

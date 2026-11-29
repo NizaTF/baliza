@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -21,6 +21,7 @@ import { startBackgroundKeepAlive } from '../lib/backgroundRunner';
 import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
 import { formatLatencyMs, getLatencyColorClass } from '../lib/latency';
 import { getEquippedCosmetics, subscribePreferences } from '../lib/preferences';
+import { playLobbyPresenceSound } from '../lib/retroAudio';
 import { isBotPlayerId, subscribeSecretSandbox } from '../lib/soloSandbox';
 import {
   LocationGuardStatus,
@@ -94,6 +95,27 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [myEquippedCosmetics, setMyEquippedCosmetics] = useState(() =>
     getEquippedCosmetics()
   );
+
+  const prevPlayerIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    const currentIds = new Set(players.map((p) => p.id));
+    if (prevPlayerIdsRef.current === null) {
+      prevPlayerIdsRef.current = currentIds;
+      return;
+    }
+    let someoneJoined = false;
+    let someoneLeft = false;
+    currentIds.forEach((id) => {
+      if (!prevPlayerIdsRef.current!.has(id)) someoneJoined = true;
+    });
+    prevPlayerIdsRef.current.forEach((id) => {
+      if (!currentIds.has(id)) someoneLeft = true;
+    });
+    prevPlayerIdsRef.current = currentIds;
+    if (someoneJoined) playLobbyPresenceSound(true);
+    else if (someoneLeft) playLobbyPresenceSound(false);
+  }, [players]);
 
   useEffect(() => {
     const unsubPrefs = subscribePreferences(() => {
@@ -494,7 +516,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 mb-1.5">
               Resumen de partida
             </h2>
-            <RulesSummary rules={room.rules} />
+            <RulesSummary rules={room.rules} sandboxUnlocked={sandboxUnlocked} />
           </div>
 
           <div className="space-y-2.5 border-t border-slate-100 pt-4">

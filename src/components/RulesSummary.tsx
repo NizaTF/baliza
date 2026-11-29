@@ -4,13 +4,17 @@ import { RoomRules, SeekersCount } from '../types/game';
 
 interface RulesSummaryProps {
   rules: RoomRules;
+  sandboxUnlocked?: boolean;
 }
 
 function formatSeekers(count: SeekersCount): string {
   return count === 'random' ? 'Al azar' : `${count}`;
 }
 
-export const RulesSummary: React.FC<RulesSummaryProps> = ({ rules }) => {
+export const RulesSummary: React.FC<RulesSummaryProps> = ({
+  rules,
+  sandboxUnlocked = false,
+}) => {
   const zonesConfig = normalizeZonesConfig(rules);
   const totalStormSec = zonesConfig.zones.reduce((acc, z, idx) => {
     if (idx === 0) return acc + z.waitTimeSec;
@@ -22,14 +26,15 @@ export const RulesSummary: React.FC<RulesSummaryProps> = ({ rules }) => {
     const labels: string[] = [];
     if (m?.infectionModeEnabled) labels.push('🧟 Infección');
     else labels.push('💀 Clásico');
+    if (rules.hidersCanSeeHiders) labels.push('👥 Fugitivos visibles');
     if (m?.contractHuntEnabled) labels.push('🎯 Contratos');
     if (m?.abilitiesEnabled ?? true) labels.push('🪄 Habilidades');
     if (rules.beaconVictoryEnabled ?? true) labels.push('🚩 Baliza');
     if (m?.hunterPhotoEnabled) labels.push('📸 Foto');
-    if (m?.fogEnabled) labels.push('🌑 Apagón total');
+    if (m?.fogEnabled) labels.push('⚡ Pulso Fantasma');
     if (m?.radarEnabled) labels.push('📡 Radar');
     if (m?.trailEnabled) labels.push('👣 Rastro');
-    if (m?.stealthStillEnabled) labels.push('🥷 Sigilo');
+    if (m?.stealthStillEnabled) labels.push('🥷 Paso Sigiloso');
     if (m?.antiCampEnabled) {
       labels.push(
         m?.antiCampEliminate ? '🏃 No pares (Mortal)' : '🚨 Anti-camper'
@@ -37,7 +42,9 @@ export const RulesSummary: React.FC<RulesSummaryProps> = ({ rules }) => {
     }
     if (m?.hotColdEnabled) labels.push('🌡️ Frío/Caliente');
     if (m?.panicEndgameEnabled) labels.push('⚡ Recta final');
-    if (m?.testJoystickEnabled ?? true) labels.push('🕹️ Mando virtual');
+    if (sandboxUnlocked && (m?.testJoystickEnabled ?? false)) {
+      labels.push('🕹️ Mando virtual');
+    }
     return labels;
   })();
 

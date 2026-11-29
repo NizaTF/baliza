@@ -9,7 +9,7 @@ export type AchievementCategory =
   | 'career';
 
 export const ACHIEVEMENT_CATEGORY_LABELS: Record<AchievementCategory, string> = {
-  presets: 'Presets extremos y Supervivencia',
+  presets: 'Presets y Modos Extremos',
   infection: 'Modo Infección',
   objectives: 'Baliza, Contratos y Caos',
   tactics: 'Habilidades, Brújula y Pistas',
@@ -163,13 +163,13 @@ const NON_PLATINUM_IDS = [
 ];
 
 export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
-  // Presets extremos y Supervivencia
+  // Presets y Modos Extremos
   {
     id: 'no_stop_win',
     category: 'presets',
-    title: 'Corazón a 200',
+    title: 'Sin Frenos',
     description:
-      'Gana en No Pares de Correr (anti-camper mortal) sin avisos de quietud y recorriendo >= 1.200 m.',
+      'Gana en Sin Frenos (anti-camper mortal) sin avisos de quietud y recorriendo >= 1.200 m.',
     icon: '🏃',
     target: 1,
     getValue: (s) => s.noStopWins,
@@ -177,17 +177,17 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
   {
     id: 'blackout_win',
     category: 'presets',
-    title: 'Sexto Sentido',
+    title: 'Pulso Fantasma',
     description:
-      'Gana una partida en Apagón Total (niebla <= 40 m y sin radar).',
-    icon: '🌑',
+      'Gana una partida en Pulso Fantasma (sensor <= 50 m y sin radar) burlando la detección.',
+    icon: '⚡',
     target: 1,
     getValue: (s) => s.blackoutWins,
   },
   {
     id: 'photo_close_win',
     category: 'presets',
-    title: 'Selfie a Quemarropa',
+    title: 'Blitz Fotográfico',
     description:
       'Completa Foto con el cazador y gana como fugitivo con un buscador a < 25 m al terminar.',
     icon: '📸',
@@ -528,7 +528,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
   if (
     input.didWin &&
     input.fogEnabled &&
-    (input.fogRadiusM ?? 999) <= 40 &&
+    (input.fogRadiusM ?? 999) <= 50 &&
     !input.radarEnabled
   ) {
     data.stats.blackoutWins += 1;

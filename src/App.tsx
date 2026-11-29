@@ -81,8 +81,8 @@ import {
 import {
   applyAnchorToRulesZones,
   areZonesAtDefaultValencia,
-  generateExtractionBeacon,
   generateRandomZones,
+  generateReachableExtractionBeacon,
   normalizeZonesConfig,
   VALENCIA_CENTER,
 } from './lib/zones';
@@ -1155,7 +1155,7 @@ export default function App() {
         const beaconVictoryEnabled = effectiveRules.beaconVictoryEnabled ?? true;
         const beaconRadiusM = effectiveRules.modifiers?.beaconRadiusM ?? 25;
         const extractionBeacon = beaconVictoryEnabled
-          ? generateExtractionBeacon(
+          ? await generateReachableExtractionBeacon(
               activeZones,
               effectiveRules.roundDuration || 30,
               beaconRadiusM
@@ -1591,11 +1591,16 @@ export default function App() {
       if (!baseMatch?.active || baseMatch.winner) return;
 
       const existing = baseMatch.photoChallenge;
-      if (existing && new Date(existing.expiresAt).getTime() > Date.now()) {
+      const existingEndMs = existing
+        ? new Date(existing.reviewExpiresAt || existing.expiresAt).getTime()
+        : 0;
+      if (existing && existingEndMs > Date.now()) {
         return;
       }
 
       const nowMs = Date.now() + clockOffsetMs;
+      const reviewExtraSec = 15;
+      const expiresMs = nowMs + windowSec * 1000;
       const nextRules: RoomRules = {
         ...baseRules,
         matchState: {
@@ -1603,9 +1608,12 @@ export default function App() {
           photoChallenge: {
             id: `photo_${Math.round(nowMs)}`,
             startedAt: new Date(nowMs).toISOString(),
-            expiresAt: new Date(nowMs + windowSec * 1000).toISOString(),
+            expiresAt: new Date(expiresMs).toISOString(),
             windowSec,
+            reviewExtraSec,
+            reviewExpiresAt: new Date(expiresMs + reviewExtraSec * 1000).toISOString(),
             completedBy: {},
+            proofs: {},
           },
         },
       };
@@ -1619,7 +1627,9 @@ export default function App() {
   const handleSetPhotoChallengeStatus = async (
     challengeId: string,
     targetPlayerId: string,
-    status: 'accepted' | 'rejected'
+    status: 'submitted' | 'accepted' | 'rejected',
+    proofDataUrl?: string,
+    playerName?: string
   ) => {
     if (!room) return;
     try {
@@ -1628,6 +1638,16 @@ export default function App() {
       const baseMatch = baseRules.matchState;
       if (!baseMatch?.active || !baseMatch.photoChallenge) return;
       if (baseMatch.photoChallenge.id !== challengeId) return;
+
+      const nowIso = new Date().toISOString();
+      const nextProofs = { ...(baseMatch.photoChallenge.proofs || {}) };
+      if (proofDataUrl) {
+        nextProofs[targetPlayerId] = {
+          dataUrl: proofDataUrl,
+          at: nowIso,
+          ...(playerName ? { playerName } : {}),
+        };
+      }
 
       const nextRules: RoomRules = {
         ...baseRules,
@@ -1638,10 +1658,11 @@ export default function App() {
             completedBy: {
               ...(baseMatch.photoChallenge.completedBy || {}),
               [targetPlayerId]: {
-                at: new Date().toISOString(),
+                at: nowIso,
                 status,
               },
             },
+            proofs: nextProofs,
           },
         },
       };
@@ -1827,7 +1848,7 @@ export default function App() {
       const beaconVictoryEnabled = effectiveRules.beaconVictoryEnabled ?? true;
       const beaconRadiusM = effectiveRules.modifiers?.beaconRadiusM ?? 25;
       const extractionBeacon = beaconVictoryEnabled
-        ? generateExtractionBeacon(
+        ? await generateReachableExtractionBeacon(
             activeZones,
             effectiveRules.roundDuration || 8,
             beaconRadiusM
@@ -1936,7 +1957,7 @@ export default function App() {
       });
 
       const activeZones = normalizeZonesConfig(sandboxRules).zones;
-      const extractionBeacon = generateExtractionBeacon(
+      const extractionBeacon = await generateReachableExtractionBeacon(
         activeZones,
         sandboxRules.roundDuration,
         sandboxRules.modifiers.beaconRadiusM ?? 25
@@ -2320,6 +2341,7 @@ export default function App() {
                 onCancel={() => setView('lobby')}
                 onCloseRoom={handleLeaveRoom}
                 submitLabel="Guardar cambios"
+                sandboxUnlocked={sandboxUnlocked}
               />
             )}
 

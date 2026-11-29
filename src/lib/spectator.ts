@@ -116,10 +116,13 @@ export function shouldPlayerBeVisibleOnMap(params: {
   otherRole: PlayerRole;
   hidersCanSeeSeekers: boolean;
   seekersCanSeeHiders: boolean;
+  hidersCanSeeHiders?: boolean;
+  isPhotoChallengeActive?: boolean;
   stormExposed: boolean;
   isLocOff: boolean;
   isCampExposed: boolean;
   isClassicHintRevealed: boolean;
+  isSpeedExposed?: boolean;
   fogEnabled: boolean;
   distanceToOtherM: number | null;
   fogRadiusM: number;
@@ -128,14 +131,37 @@ export function shouldPlayerBeVisibleOnMap(params: {
     return true;
   }
 
-  if (params.fogEnabled) {
-    if (
-      params.distanceToOtherM === null ||
-      params.distanceToOtherM > params.fogRadiusM
-    ) {
-      return false;
-    }
+  // Buscadores siempre ven a otros buscadores en el mapa
+  if (params.myRole === 'seeker' && params.otherRole === 'seeker') {
     return true;
+  }
+
+  // Opción de sala para que los fugitivos se vean entre sí
+  if (
+    params.myRole === 'hider' &&
+    params.otherRole === 'hider' &&
+    params.hidersCanSeeHiders
+  ) {
+    return true;
+  }
+
+  // Durante el reto Foto con el cazador, todos ven dónde están los buscadores
+  if (params.isPhotoChallengeActive && params.otherRole === 'seeker') {
+    return true;
+  }
+
+  if (params.fogEnabled) {
+    const withinPulse =
+      params.distanceToOtherM !== null &&
+      params.distanceToOtherM <= params.fogRadiusM;
+    return Boolean(
+      withinPulse ||
+        params.isSpeedExposed ||
+        params.stormExposed ||
+        params.isLocOff ||
+        params.isCampExposed ||
+        params.isClassicHintRevealed
+    );
   }
 
   const allowedByRule =
@@ -166,10 +192,10 @@ export function shouldDecoyBeVisibleOnMap(params: {
   if (params.isSpectator) {
     return true;
   }
-  if (params.fogEnabled) {
+  if (params.fogEnabled && !params.isOwner) {
     if (
       params.distanceToDecoyM === null ||
-      params.distanceToDecoyM > params.fogRadiusM
+      params.distanceToDecoyM > params.fogRadiusM * 1.4
     ) {
       return false;
     }

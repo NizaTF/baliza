@@ -55,7 +55,7 @@ export const NAME_EFFECT_COSMETICS: CosmeticDef[] = [
   {
     id: 'name_velocidad',
     kind: 'nameEffect',
-    label: 'Voltaje Cinético',
+    label: 'Voltaje Sin Frenos',
     description: 'Inclinación de sprint con destello relámpago diagonal.',
     unlockAchievementId: 'no_stop_win',
     className: 'baliza-name-velocity',
@@ -63,7 +63,7 @@ export const NAME_EFFECT_COSMETICS: CosmeticDef[] = [
   {
     id: 'name_eclipse',
     kind: 'nameEffect',
-    label: 'Eclipse Lunar',
+    label: 'Pulso Espectral',
     description: 'Índigo nocturno con corona plateada que respira alrededor.',
     unlockAchievementId: 'blackout_win',
     className: 'baliza-name-eclipse',
@@ -71,7 +71,7 @@ export const NAME_EFFECT_COSMETICS: CosmeticDef[] = [
   {
     id: 'name_paparazzi',
     kind: 'nameEffect',
-    label: 'Flash Paparazzi',
+    label: 'Blitz Fotográfico',
     description: 'Oro metálico atravesado por disparos periódicos de flash.',
     unlockAchievementId: 'photo_close_win',
     className: 'baliza-name-flash',

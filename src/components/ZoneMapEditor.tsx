@@ -74,6 +74,7 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const stormLayerRef = useRef<L.LayerGroup | null>(null);
+  const stormRendererRef = useRef<L.SVG | null>(null);
   const commitTimerRef = useRef<number | null>(null);
   const selectedIdxRef = useRef<number>(selectedIdx);
   const canEditRef = useRef<boolean>(canEdit);
@@ -195,8 +196,17 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
       tileLayer.setUrl(nextSpec.url);
     });
 
+    const stormRenderer = L.svg({ padding: 1.2 }).addTo(map);
     const stormGroup = L.layerGroup().addTo(map);
     const group = L.layerGroup().addTo(map);
+
+    const redrawStorm = () => {
+      stormGroup.eachLayer((layer) => {
+        const candidate = layer as { redraw?: () => void };
+        candidate.redraw?.();
+      });
+    };
+    map.on('moveend zoomend resize', redrawStorm);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       if (!canEditRef.current || simActiveRef.current) return;
@@ -217,19 +227,23 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
     });
 
     mapRef.current = map;
+    stormRendererRef.current = stormRenderer;
     stormLayerRef.current = stormGroup;
     layerGroupRef.current = group;
 
     const observer = new ResizeObserver(() => {
       map.invalidateSize();
+      redrawStorm();
     });
     observer.observe(mapContainerRef.current);
 
     return () => {
       unsubscribePrefs();
       observer.disconnect();
+      map.off('moveend zoomend resize', redrawStorm);
       map.remove();
       mapRef.current = null;
+      stormRendererRef.current = null;
       stormLayerRef.current = null;
       layerGroupRef.current = null;
     };
@@ -259,6 +273,7 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
         96
       ),
       {
+        renderer: stormRendererRef.current ?? undefined,
         color: 'transparent',
         weight: 0,
         fillColor: '#6D28D9',
@@ -358,6 +373,7 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
           activeSafeZone.radius
         ),
         {
+          renderer: stormRendererRef.current ?? undefined,
           color: 'transparent',
           weight: 0,
           fillColor: '#6D28D9',

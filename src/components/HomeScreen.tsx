@@ -46,6 +46,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [roomCode, setRoomCode] = useState(initialJoinCode);
   const [nameError, setNameError] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('default');
+  const [showAllPresetDescriptions, setShowAllPresetDescriptions] = useState(false);
   const [showHelpTour, setShowHelpTour] = useState(false);
 
   const allPresets = useMemo(
@@ -133,26 +134,89 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span>{isBusy ? 'Creando sala...' : 'Crear sala nueva'}</span>
               </button>
 
-              <div className="flex items-center justify-between gap-3">
-                <label
-                  htmlFor="home-preset-select"
-                  className="text-xs font-medium text-slate-500 whitespace-nowrap"
-                >
-                  Modo inicial
-                </label>
-                <select
-                  id="home-preset-select"
-                  value={selectedPresetId}
-                  onChange={(e) => setSelectedPresetId(e.target.value)}
-                  className="h-9 max-w-[230px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none"
-                >
-                  <option value="default">Estándar (recomendado)</option>
-                  {allPresets.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2.5">
+                  <label
+                    htmlFor="home-preset-select"
+                    className="text-xs font-semibold text-slate-600 whitespace-nowrap"
+                  >
+                    Modo inicial
+                  </label>
+                  <select
+                    id="home-preset-select"
+                    value={selectedPresetId}
+                    onChange={(e) => setSelectedPresetId(e.target.value)}
+                    className="h-9 max-w-[230px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none"
+                  >
+                    <option value="default">Estándar (recomendado)</option>
+                    {allPresets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2.5 space-y-1.5">
+                  <p className="text-xs sm:text-[13px] leading-relaxed text-slate-700">
+                    {selectedPresetId === 'default'
+                      ? 'Partida clásica equilibrada con zona progresiva, habilidades tácticas y baliza de extracción.'
+                      : allPresets.find((p) => p.id === selectedPresetId)?.description ?? ''}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPresetDescriptions((v) => !v)}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                  >
+                    {showAllPresetDescriptions ? 'Ocultar todos los modos' : 'Comparar todos los modos'}
+                  </button>
+                </div>
+
+                {showAllPresetDescriptions && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPresetId('default');
+                        setShowAllPresetDescriptions(false);
+                      }}
+                      className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        selectedPresetId === 'default'
+                          ? 'border-emerald-600 bg-emerald-50/70'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-xs sm:text-sm font-bold text-slate-900">
+                        Estándar (recomendado)
+                      </div>
+                      <p className="mt-0.5 text-xs sm:text-[13px] leading-relaxed text-slate-600">
+                        Partida clásica equilibrada con zona progresiva, habilidades tácticas y baliza de extracción.
+                      </p>
+                    </button>
+                    {allPresets.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPresetId(p.id);
+                          setShowAllPresetDescriptions(false);
+                        }}
+                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          selectedPresetId === p.id
+                            ? 'border-emerald-600 bg-emerald-50/70'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-xs sm:text-sm font-bold text-slate-900">
+                          {p.name}
+                        </div>
+                        <p className="mt-0.5 text-xs sm:text-[13px] leading-relaxed text-slate-600">
+                          {p.description}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -24,6 +24,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { PlayerRole } from '../types/game';
 import { safeSessionGet, safeSessionSet } from './safeStorage';
 import { isForceLocalSandboxEnabled } from './soloSandbox';
+import { isSupabaseConfigured, supabase } from './supabaseClient';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -97,11 +98,9 @@ async function testConnection(): Promise<void> {
 }
 void testConnection();
 
-// Constantes sincronizadas con firebase-blueprint.json y firestore.rules
 const VALID_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
 const VALID_ROOM_CODE_REGEX = /^[A-Z0-9]+$/;
 export const CHAT_TEXT_MAX_LENGTH = 180;
-const SPECTATOR_TEXT_PREFIX = '[ESP] ';
 const SANDBOX_CHAT_EVENT = 'baliza:sandbox-chat-updated';
 
 export type ChatChannel = 'all' | 'team' | 'spectators';
@@ -138,7 +137,7 @@ function sanitizeRoomCodeForBlueprint(raw: string): string {
   return 'SALA';
 }
 
-function readSandboxChat(roomId: string): RoomChatMessage[] {
+function readStoredChat(roomId: string): RoomChatMessage[] {
   try {
     const raw = safeSessionGet(`baliza_sandbox_chat_${roomId}`);
     if (!raw) return [];
@@ -149,20 +148,75 @@ function readSandboxChat(roomId: string): RoomChatMessage[] {
   }
 }
 
-const sandboxChatListeners = new Set<(roomId: string) => void>();
+function mergeChatMessages(
+  existing: RoomChatMessage[],
+  incoming: RoomChatMessage[]
+): RoomChatMessage[] {
+  const map = new Map<string, RoomChatMessage>();
+  for (const m of existing) {
+    if (m && typeof m.id === 'string') map.set(m.id, m);
+  }
+  for (const m of incoming) {
+    if (m && typeof m.id === 'string') map.set(m.id, m);
+  }
+  return Array.from(map.values())
+    .sort((a, b) => a.createdAtMs - b.createdAtMs)
+    .slice(-80);
+}
 
-function writeSandboxChat(roomId: string, messages: RoomChatMessage[]): void {
-  safeSessionSet(
-    `baliza_sandbox_chat_${roomId}`,
-    JSON.stringify(messages.slice(-80))
-  );
-  sandboxChatListeners.forEach((fn) => fn(roomId));
+const chatListeners = new Set<(roomId: string) => void>();
+
+function writeStoredChat(roomId: string, messages: RoomChatMessage[]): void {
+  const merged = mergeChatMessages([], messages);
+  safeSessionSet(`baliza_sandbox_chat_${roomId}`, JSON.stringify(merged));
+  chatListeners.forEach((fn) => fn(roomId));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SANDBOX_CHAT_EVENT, { detail: { roomId } })
     );
   }
 }
+
+function normalizeIncomingMessage(
+  raw: unknown,
+  fallbackRoomId: string
+): RoomChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  const id = typeof d.id === 'string' && d.id ? d.id : null;
+  const text = typeof d.text === 'string' ? d.text.trim() : '';
+  if (!id || !text) return null;
+  const channel: ChatChannel =
+    d.channel === 'spectators'
+      ? 'spectators'
+      : d.channel === 'team'
+      ? 'team'
+      : 'all';
+  return {
+    id,
+    roomId: typeof d.roomId === 'string' ? d.roomId : fallbackRoomId,
+    roomCode: typeof d.roomCode === 'string' ? d.roomCode : 'SALA',
+    authUid: typeof d.authUid === 'string' ? d.authUid : 'guest',
+    senderPlayerId:
+      typeof d.senderPlayerId === 'string' ? d.senderPlayerId : '',
+    senderName: typeof d.senderName === 'string' ? d.senderName : 'Jugador',
+    senderEmoji: typeof d.senderEmoji === 'string' ? d.senderEmoji : '💬',
+    senderRole: d.senderRole === 'seeker' ? 'seeker' : 'hider',
+    channel,
+    text: text.slice(0, CHAT_TEXT_MAX_LENGTH),
+    createdAtMs:
+      typeof d.createdAtMs === 'number' && Number.isFinite(d.createdAtMs)
+        ? d.createdAtMs
+        : Date.now(),
+  };
+}
+
+interface ActiveRemoteChatHandle {
+  isSubscribed: () => boolean;
+  sendMessage: (msg: RoomChatMessage) => void;
+}
+
+const activeRemoteChats = new Map<string, ActiveRemoteChatHandle>();
 
 export function subscribeChatAuth(
   callback: (user: User | null) => void
@@ -182,96 +236,146 @@ export async function signOutChat(): Promise<void> {
 export function subscribeRoomChatMessages(
   roomId: string,
   onMessages: (messages: RoomChatMessage[]) => void,
-  onError?: (err: Error) => void,
+  _onError?: (err: Error) => void,
   options?: { forceLocal?: boolean }
 ): () => void {
   const safeRoomId = sanitizeIdForBlueprint(roomId, 'room');
+  const useRemote =
+    !options?.forceLocal &&
+    !isForceLocalSandboxEnabled() &&
+    isSupabaseConfigured &&
+    Boolean(supabase);
 
-  if (options?.forceLocal || isForceLocalSandboxEnabled()) {
-    onMessages(readSandboxChat(safeRoomId));
-    const localListener = (updatedRoomId: string) => {
-      if (updatedRoomId === safeRoomId) {
-        onMessages(readSandboxChat(safeRoomId));
-      }
-    };
-    sandboxChatListeners.add(localListener);
-    if (typeof window === 'undefined') {
-      return () => {
-        sandboxChatListeners.delete(localListener);
-      };
+  onMessages(readStoredChat(safeRoomId));
+
+  const localListener = (updatedRoomId: string) => {
+    if (updatedRoomId === safeRoomId) {
+      onMessages(readStoredChat(safeRoomId));
     }
-    const handleEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ roomId?: string }>).detail;
-      if (!detail?.roomId || detail.roomId === safeRoomId) {
-        onMessages(readSandboxChat(safeRoomId));
+  };
+  chatListeners.add(localListener);
+
+  let localBroadcast: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    localBroadcast = new BroadcastChannel(`baliza-chat-${safeRoomId}`);
+    localBroadcast.onmessage = (
+      event: MessageEvent<{ kind?: string; message?: RoomChatMessage }>
+    ) => {
+      const normalized = normalizeIncomingMessage(
+        event.data?.message,
+        safeRoomId
+      );
+      if (normalized) {
+        const merged = mergeChatMessages(readStoredChat(safeRoomId), [
+          normalized,
+        ]);
+        writeStoredChat(safeRoomId, merged);
       }
     };
-    window.addEventListener(SANDBOX_CHAT_EVENT, handleEvent);
-    return () => {
-      sandboxChatListeners.delete(localListener);
-      window.removeEventListener(SANDBOX_CHAT_EVENT, handleEvent);
-    };
   }
 
-  if (!auth.currentUser) {
-    onMessages([]);
-    return () => {};
+  const handleWindowEvent = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ roomId?: string }>).detail;
+    if (!detail?.roomId || detail.roomId === safeRoomId) {
+      onMessages(readStoredChat(safeRoomId));
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SANDBOX_CHAT_EVENT, handleWindowEvent);
   }
 
-  const path = `rooms/${safeRoomId}/messages`;
-  const messagesQuery = query(
-    collection(db, 'rooms', safeRoomId, 'messages'),
-    where('roomId', '==', safeRoomId),
-    limit(80)
-  );
+  let remoteCleanup: (() => void) | null = null;
+  if (useRemote && supabase) {
+    const client = supabase;
+    let isSubscribed = false;
+    const pendingSendQueue: RoomChatMessage[] = [];
+    const channel = client.channel(`room-chat-${safeRoomId}`, {
+      config: { broadcast: { self: false } },
+    });
 
-  return onSnapshot(
-    messagesQuery,
-    (snapshot) => {
-      const list: RoomChatMessage[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const ts = d.createdAt as Timestamp | undefined;
-        const createdAtMs =
-          ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
-        const rawText = String(d.text ?? '');
-        const isEncodedSpectator = rawText.startsWith(SPECTATOR_TEXT_PREFIX);
-        const decodedChannel: ChatChannel = isEncodedSpectator
-          ? 'spectators'
-          : d.channel === 'spectators'
-          ? 'spectators'
-          : d.channel === 'team'
-          ? 'team'
-          : 'all';
-        const decodedText = isEncodedSpectator
-          ? rawText.slice(SPECTATOR_TEXT_PREFIX.length)
-          : rawText;
-        return {
-          id: docSnap.id,
-          roomId: String(d.roomId ?? safeRoomId),
-          roomCode: String(d.roomCode ?? 'SALA'),
-          authUid: String(d.authUid ?? ''),
-          senderPlayerId: String(d.senderPlayerId ?? ''),
-          senderName: String(d.senderName ?? 'Jugador'),
-          senderEmoji: String(d.senderEmoji ?? '💬'),
-          senderRole: d.senderRole === 'seeker' ? 'seeker' : 'hider',
-          channel: decodedChannel,
-          text: decodedText,
-          createdAtMs,
-        };
+    const sendChatPayload = (msg: RoomChatMessage) => {
+      if (!isSubscribed) {
+        pendingSendQueue.push(msg);
+        return;
+      }
+      void channel.send({
+        type: 'broadcast',
+        event: 'chat_message',
+        payload: msg,
       });
-      list.sort((a, b) => a.createdAtMs - b.createdAtMs);
-      onMessages(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        onError?.(
-          wrapped instanceof Error ? wrapped : new Error(String(wrapped))
-        );
-      }
+    };
+
+    activeRemoteChats.set(safeRoomId, {
+      isSubscribed: () => isSubscribed,
+      sendMessage: sendChatPayload,
+    });
+
+    channel
+      .on('broadcast', { event: 'chat_message' }, (msg) => {
+        const normalized = normalizeIncomingMessage(msg.payload, safeRoomId);
+        if (!normalized) return;
+        const merged = mergeChatMessages(readStoredChat(safeRoomId), [
+          normalized,
+        ]);
+        writeStoredChat(safeRoomId, merged);
+      })
+      .on('broadcast', { event: 'chat_history_req' }, () => {
+        const existing = readStoredChat(safeRoomId);
+        if (existing.length > 0 && isSubscribed) {
+          void channel.send({
+            type: 'broadcast',
+            event: 'chat_history_res',
+            payload: { messages: existing.slice(-50) },
+          });
+        }
+      })
+      .on('broadcast', { event: 'chat_history_res' }, (msg) => {
+        const rawList = (msg.payload as { messages?: unknown[] } | undefined)
+          ?.messages;
+        if (!Array.isArray(rawList) || rawList.length === 0) return;
+        const valid = rawList
+          .map((item) => normalizeIncomingMessage(item, safeRoomId))
+          .filter((item): item is RoomChatMessage => item !== null);
+        if (valid.length > 0) {
+          const merged = mergeChatMessages(readStoredChat(safeRoomId), valid);
+          writeStoredChat(safeRoomId, merged);
+        }
+      })
+      .subscribe((status) => {
+        isSubscribed = status === 'SUBSCRIBED';
+        if (isSubscribed) {
+          while (pendingSendQueue.length > 0) {
+            const queued = pendingSendQueue.shift();
+            if (queued) {
+              void channel.send({
+                type: 'broadcast',
+                event: 'chat_message',
+                payload: queued,
+              });
+            }
+          }
+          void channel.send({
+            type: 'broadcast',
+            event: 'chat_history_req',
+            payload: { at: Date.now() },
+          });
+        }
+      });
+
+    remoteCleanup = () => {
+      activeRemoteChats.delete(safeRoomId);
+      void client.removeChannel(channel);
+    };
+  }
+
+  return () => {
+    chatListeners.delete(localListener);
+    localBroadcast?.close();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SANDBOX_CHAT_EVENT, handleWindowEvent);
     }
-  );
+    remoteCleanup?.();
+  };
 }
 
 export async function sendRoomChatMessage(input: {
@@ -285,7 +389,10 @@ export async function sendRoomChatMessage(input: {
   text: string;
   forceLocal?: boolean;
 }): Promise<void> {
-  const cleanText = input.text.replace(/\s+/g, ' ').trim().slice(0, CHAT_TEXT_MAX_LENGTH);
+  const cleanText = input.text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_TEXT_MAX_LENGTH);
   if (!cleanText) return;
 
   const safeRoomId = sanitizeIdForBlueprint(input.roomId, 'room');
@@ -294,54 +401,73 @@ export async function sendRoomChatMessage(input: {
   const safeName = (input.senderName.trim() || 'Jugador').slice(0, 24);
   const safeEmoji = (input.senderEmoji.trim() || '🏃').slice(0, 16);
 
-  if (input.forceLocal || isForceLocalSandboxEnabled()) {
-    const existing = readSandboxChat(safeRoomId);
-    const localMsg: RoomChatMessage = {
-      id: `local_msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      roomId: safeRoomId,
-      roomCode: safeRoomCode,
-      authUid: 'sandbox_local',
-      senderPlayerId: safePlayerId,
-      senderName: safeName,
-      senderEmoji: safeEmoji,
-      senderRole: input.senderRole,
-      channel: input.channel,
-      text: cleanText,
-      createdAtMs: Date.now(),
-    };
-    writeSandboxChat(safeRoomId, [...existing, localMsg]);
+  const msg: RoomChatMessage = {
+    id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    roomId: safeRoomId,
+    roomCode: safeRoomCode,
+    authUid: auth.currentUser?.uid || `guest_${safePlayerId}`,
+    senderPlayerId: safePlayerId,
+    senderName: safeName,
+    senderEmoji: safeEmoji,
+    senderRole: input.senderRole,
+    channel: input.channel,
+    text: cleanText,
+    createdAtMs: Date.now(),
+  };
+
+  // Persistir localmente de inmediato para respuesta instantánea en el remitente
+  const merged = mergeChatMessages(readStoredChat(safeRoomId), [msg]);
+  writeStoredChat(safeRoomId, merged);
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel(`baliza-chat-${safeRoomId}`);
+      ch.postMessage({ kind: 'chat_message', message: msg });
+      ch.close();
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+
+  const useRemote =
+    !input.forceLocal &&
+    !isForceLocalSandboxEnabled() &&
+    isSupabaseConfigured &&
+    Boolean(supabase);
+
+  if (!useRemote || !supabase) return;
+
+  const activeHandle = activeRemoteChats.get(safeRoomId);
+  if (activeHandle) {
+    activeHandle.sendMessage(msg);
     return;
   }
 
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Inicia sesión con Google para enviar mensajes en el chat.');
-  }
-
-  const path = `rooms/${safeRoomId}/messages`;
-  const wireChannel: 'all' | 'team' =
-    input.channel === 'spectators' ? 'team' : input.channel;
-  const wireText =
-    input.channel === 'spectators'
-      ? `${SPECTATOR_TEXT_PREFIX}${cleanText.slice(
-          0,
-          CHAT_TEXT_MAX_LENGTH - SPECTATOR_TEXT_PREFIX.length
-        )}`
-      : cleanText;
-  try {
-    await addDoc(collection(db, 'rooms', safeRoomId, 'messages'), {
-      roomId: safeRoomId,
-      roomCode: safeRoomCode,
-      authUid: user.uid,
-      senderPlayerId: safePlayerId,
-      senderName: safeName,
-      senderEmoji: safeEmoji,
-      senderRole: input.senderRole,
-      channel: wireChannel,
-      text: wireText,
-      createdAt: serverTimestamp(),
+  // Fallback si se llama fuera de un drawer montado: abrir canal breve y emitir
+  const tempChannel = supabase.channel(`room-chat-${safeRoomId}`, {
+    config: { broadcast: { self: false } },
+  });
+  await new Promise<void>((resolve) => {
+    const timeout = setTimeout(() => {
+      void supabase?.removeChannel(tempChannel);
+      resolve();
+    }, 2500);
+    tempChannel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        void tempChannel
+          .send({
+            type: 'broadcast',
+            event: 'chat_message',
+            payload: msg,
+          })
+          .finally(() => {
+            clearTimeout(timeout);
+            setTimeout(() => {
+              void supabase?.removeChannel(tempChannel);
+              resolve();
+            }, 250);
+          });
+      }
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  });
 }

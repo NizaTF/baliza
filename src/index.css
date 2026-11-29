@@ -524,10 +524,12 @@
 /* 1. Voltaje Cinético — tipografía inclinada de velocidad + rayo especular */
 .baliza-name-velocity {
   display: inline-block;
+  max-width: 100%;
   font-style: italic;
   font-weight: 800;
   letter-spacing: 0.02em;
-  transform: skewX(-7deg);
+  transform: skewX(-7deg) translateZ(0);
+  will-change: background-position;
   background: linear-gradient(
     110deg,
     #ca8a04 0%,
@@ -546,9 +548,12 @@
 
 /* 2. Eclipse Lunar — color sólido profundo + corona lunar respirando */
 .baliza-name-eclipse {
+  display: inline-block;
+  max-width: 100%;
   color: #312e81;
   font-weight: 800;
   letter-spacing: 0.03em;
+  will-change: text-shadow;
   animation: baliza-eclipse-corona 3s ease-in-out infinite;
 }
 
@@ -558,7 +563,11 @@
 
 /* 3. Flash Paparazzi — oro cálido con destello rápido de obturador */
 .baliza-name-flash {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 800;
+  will-change: background-position, filter;
+  transform: translateZ(0);
   background: linear-gradient(
     105deg,
     #92400e 0%,
@@ -591,9 +600,12 @@
 
 /* 4. Brote Radiactivo — verde fosforescente con pulso biohazard */
 .baliza-name-biohazard {
+  display: inline-block;
+  max-width: 100%;
   color: #15803d;
   font-weight: 800;
   letter-spacing: 0.015em;
+  will-change: filter;
   text-shadow: 0 0 1px rgba(163, 230, 53, 0.8), 0 0 8px rgba(74, 222, 128, 0.45);
   animation: baliza-bio-pulse 1.9s ease-in-out infinite;
 }
@@ -604,7 +616,11 @@
 
 /* 5. Mutación Dual — corte diagonal lima/magenta con contraste nítido */
 .baliza-name-toxic {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 800;
+  will-change: background-position;
+  transform: translateZ(0);
   background: linear-gradient(130deg, #16a34a 0%, #84cc16 46%, #ec4899 54%, #be185d 100%);
   background-size: 190% 190%;
   -webkit-background-clip: text;
@@ -616,9 +632,11 @@
 /* 6. Glitch de Tensión — separación cromática RGB + micro-sacudida */
 .baliza-name-chaos {
   display: inline-block;
+  max-width: 100%;
   color: #dc2626;
   font-weight: 900;
   letter-spacing: 0.02em;
+  will-change: transform;
   animation: baliza-glitch-jitter 2.6s steps(1, end) infinite;
 }
 
@@ -628,9 +646,13 @@
 
 /* 7. Filo Carmesí — reflejo de hoja afilada en carmesí y plata */
 .baliza-name-ruby {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  will-change: background-position;
+  transform: translateZ(0);
   background: linear-gradient(
     125deg,
     #881337 0%,
@@ -648,9 +670,12 @@
 
 /* 8. Espejismo Espectral — estela translúcida violeta-celeste */
 .baliza-name-ghost {
+  display: inline-block;
+  max-width: 100%;
   color: #5b21b6;
   font-weight: 700;
   letter-spacing: 0.03em;
+  will-change: opacity, text-shadow;
   animation: baliza-ghost-drift 3.4s ease-in-out infinite;
 }
 
@@ -660,7 +685,11 @@
 
 /* 9. Brasa Viva — gradiente vertical de llama ascendente con parpadeo */
 .baliza-name-inferno {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 900;
+  will-change: background-position, filter;
+  transform: translateZ(0);
   background: linear-gradient(180deg, #fde047 0%, #f97316 48%, #b91c1c 100%);
   background-size: 100% 180%;
   -webkit-background-clip: text;
@@ -671,8 +700,12 @@
 
 /* 10. Acero Templado — cromo cepillado oscuro con brillo metálico */
 .baliza-name-reaper {
+  display: inline-block;
+  max-width: 100%;
   font-weight: 800;
   letter-spacing: 0.03em;
+  will-change: background-position;
+  transform: translateZ(0);
   background: linear-gradient(
     135deg,
     #0f172a 0%,
@@ -706,7 +739,10 @@
 /* 11. Estudio Platino (100% personalizable por el usuario; fallback prismático) */
 .baliza-name-platinum {
   display: inline-block;
+  max-width: 100%;
   font-weight: 900;
+  will-change: background-position, transform, filter;
+  transform: translateZ(0);
 }
 
 .baliza-plat-anim-shimmer {
@@ -817,33 +853,42 @@
 }
 
 .baliza-spin {
+  will-change: transform;
+  backface-visibility: hidden;
   animation: baliza-spin var(--baliza-spin-dur, 3.6s) linear infinite;
 }
 
 .baliza-spin-rev {
+  will-change: transform;
+  backface-visibility: hidden;
   animation: baliza-spin-rev var(--baliza-spin-dur, 4.4s) linear infinite;
 }
 
 .baliza-ping-wave {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
   animation: baliza-ping-wave var(--baliza-spin-dur, 2s) cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
 .baliza-float-soft {
+  will-change: transform;
+  backface-visibility: hidden;
   animation: baliza-float-soft 2.6s ease-in-out infinite;
 }
 
 .baliza-spark-spin {
+  will-change: transform;
+  backface-visibility: hidden;
   animation: baliza-spin 1.6s linear infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  [class*="baliza-name-"],
-  [class*="baliza-plat-anim-"],
-  .baliza-spin,
-  .baliza-spin-rev,
-  .baliza-ping-wave,
-  .baliza-float-soft,
-  .baliza-spark-spin {
-    animation: none !important;
-  }
+/* Solo desactivar efectos cosméticos si el jugador activa explícitamente "Reducir movimiento" en Ajustes */
+:root[data-reduce-motion="true"] [class*="baliza-name-"],
+:root[data-reduce-motion="true"] [class*="baliza-plat-anim-"],
+:root[data-reduce-motion="true"] .baliza-spin,
+:root[data-reduce-motion="true"] .baliza-spin-rev,
+:root[data-reduce-motion="true"] .baliza-ping-wave,
+:root[data-reduce-motion="true"] .baliza-float-soft,
+:root[data-reduce-motion="true"] .baliza-spark-spin {
+  animation: none !important;
 }

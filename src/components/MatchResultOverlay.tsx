@@ -14,7 +14,11 @@ import {
 import { AchievementDef, recordMatchOutcome } from '../lib/achievements';
 import { cosmeticKindLabel, getCosmeticsForAchievement } from '../lib/cosmetics';
 import { didPlayerWinMatch } from '../lib/matchOutcome';
-import { playMatchResultTheme, unlockRetroAudio } from '../lib/retroAudio';
+import {
+  playMatchResultTheme,
+  RetroPlaybackHandle,
+  unlockRetroAudio,
+} from '../lib/retroAudio';
 import {
   CaughtRecord,
   ExtractionBeacon,
@@ -70,6 +74,8 @@ interface MatchResultOverlayProps {
   recapRoutes?: Record<string, PlayerRecapRoute>;
   activeZones?: StormZonePhase[];
   matchDurationSec?: number;
+  matchStartedAt?: string | null;
+  rouletteDurationMs?: number;
   playerCosmetics?: Record<string, PlayerCosmetics>;
   achievementContext?: MatchAchievementContext;
   onEndMatch: () => Promise<void>;
@@ -77,6 +83,7 @@ interface MatchResultOverlayProps {
 }
 
 const CINEMATIC_DURATION_MS = 8200;
+const playedVictoryThemeKeys = new Set<string>();
 
 const RESULT_PIXEL_FONT: Record<string, string[]> = {
   V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
@@ -182,6 +189,8 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   recapRoutes = {},
   activeZones = [],
   matchDurationSec = 60,
+  matchStartedAt = null,
+  rouletteDurationMs = 0,
   playerCosmetics = {},
   achievementContext = {},
   onEndMatch,
@@ -194,6 +203,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const [unlockedAchievements, setUnlockedAchievements] = useState<AchievementDef[]>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const recordedOutcomeRef = useRef(false);
+  const playbackRef = useRef<RetroPlaybackHandle | null>(null);
 
   const effectiveInitialSeekers = useMemo(() => {
     if (initialSeekers.length > 0) return initialSeekers;
@@ -312,20 +322,45 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     [didIWin]
   );
 
-  // Reproducir música de Victoria o Derrota al aparecer la cinemática
+  // Reproducir música de Victoria (una sola vez por partida) o Derrota al aparecer la cinemática
   useEffect(() => {
+    const victoryKey = `${matchKey || 'default'}:${didIWin ? 'win' : 'lose'}`;
+    if (didIWin && playedVictoryThemeKeys.has(victoryKey)) {
+      const timer = window.setTimeout(() => {
+        setPhase('summary');
+      }, CINEMATIC_DURATION_MS);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+
     const playback = playMatchResultTheme(didIWin);
+    playbackRef.current = playback;
     setAudioBlocked(playback.wasBlocked);
 
+    const markPlayedTimer =
+      didIWin && !playback.wasBlocked
+        ? window.setTimeout(() => {
+            playedVictoryThemeKeys.add(victoryKey);
+          }, 1200)
+        : null;
+
     const timer = window.setTimeout(() => {
+      if (didIWin) {
+        playedVictoryThemeKeys.add(victoryKey);
+      }
       setPhase('summary');
     }, CINEMATIC_DURATION_MS);
 
     return () => {
       window.clearTimeout(timer);
+      if (markPlayedTimer !== null) {
+        window.clearTimeout(markPlayedTimer);
+      }
       playback.stop();
+      playbackRef.current = null;
     };
-  }, [didIWin]);
+  }, [didIWin, matchKey]);
 
   // Animación pixel-art estilo Danganronpa (Juicio Escolar: Bala de la Verdad en Victoria / Veredicto monocromo + tajo magenta en Derrota)
   useEffect(() => {
@@ -803,6 +838,15 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 onClick={() => {
                   unlockRetroAudio();
                   setAudioBlocked(false);
+                  const victoryKey = `${matchKey || 'default'}:${didIWin ? 'win' : 'lose'}`;
+                  if (!(didIWin && playedVictoryThemeKeys.has(victoryKey))) {
+                    playbackRef.current?.stop();
+                    const nextPlayback = playMatchResultTheme(didIWin);
+                    playbackRef.current = nextPlayback;
+                    if (didIWin) {
+                      playedVictoryThemeKeys.add(victoryKey);
+                    }
+                  }
                 }}
                 className={`flex min-h-[44px] w-full items-center justify-center gap-2 border-2 px-4 py-2 font-display text-xs font-bold uppercase text-white ${
                   didIWin
@@ -817,7 +861,12 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
 
             <button
               type="button"
-              onClick={() => setPhase('summary')}
+              onClick={() => {
+                if (didIWin) {
+                  playedVictoryThemeKeys.add(`${matchKey || 'default'}:win`);
+                }
+                setPhase('summary');
+              }}
               className="flex min-h-[48px] w-full items-center justify-center gap-2 border-2 border-white bg-white px-4 py-2.5 font-display text-sm font-bold uppercase tracking-wider text-black hover:bg-zinc-200"
             >
               <span>Ver marcador</span>
@@ -940,6 +989,8 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
               activeZones={activeZones}
               extractionBeacon={extractionBeacon}
               matchDurationSec={matchDurationSec}
+              matchStartedAt={matchStartedAt}
+              rouletteDurationMs={rouletteDurationMs}
               playerCosmetics={playerCosmetics}
             />
           ) : (

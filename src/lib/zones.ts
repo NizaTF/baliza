@@ -300,11 +300,20 @@ export function getStormMaskRings(
   radiusMeters: number,
   segments = 72
 ): [[number, number][], [number, number][]] {
+  // Usar una caja local amplia (±1.2°, >130 km) en lugar de ±85°/±180° evita
+  // que Leaflet recorte o desincronice el polígono SVG al mover o hacer zoom en ciudad.
+  const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
+  const boxLat = Math.min(2.5, Math.max(1.2, (radiusMeters / 111320) * 6));
+  const boxLng = Math.min(4.5, boxLat / cosLat);
+  const south = Math.max(-85, centerLat - boxLat);
+  const north = Math.min(85, centerLat + boxLat);
+  const west = centerLng - boxLng;
+  const east = centerLng + boxLng;
   const outer: [number, number][] = [
-    [-85, -180],
-    [-85, 180],
-    [85, 180],
-    [85, -180],
+    [south, west],
+    [south, east],
+    [north, east],
+    [north, west],
   ];
   const safeRadius = Math.max(5, radiusMeters);
   const hole: [number, number][] = [];
@@ -444,6 +453,95 @@ export function generateExtractionBeacon(
     radiusM,
     unlockAtSec,
   };
+}
+
+/**
+ * Busca en OpenStreetMap (Overpass API) una calle peatonal, plaza, parque o vía pública
+ * caminable dentro de la zona segura final (evitando edificios privados o inaccesibles)
+ * para colocar la Baliza de Extracción. Si no hay conexión o tarda > 2.5 s, usa fallback seguro.
+ */
+export async function generateReachableExtractionBeacon(
+  zones: StormZonePhase[],
+  roundDurationMin: number,
+  radiusM = 25
+): Promise<ExtractionBeacon> {
+  const fallback = generateExtractionBeacon(zones, roundDurationMin, radiusM);
+  if (typeof fetch !== 'function' || typeof window === 'undefined') {
+    return fallback;
+  }
+
+  const targetZone = zones[zones.length - 1];
+  if (!targetZone) return fallback;
+
+  const queryRadius = Math.max(40, Math.round(targetZone.radius * 0.78));
+  const query = `[out:json][timeout:3];(
+    way["highway"~"footway|pedestrian|living_street|residential|path|cycleway|service|unclassified|tertiary|secondary"](around:${queryRadius},${targetZone.lat},${targetZone.lng});
+    way["leisure"~"park|playground|pitch|garden|square"](around:${queryRadius},${targetZone.lat},${targetZone.lng});
+    way["building"](around:${queryRadius},${targetZone.lat},${targetZone.lng});
+  );out center 80;`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 2400);
+
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: controller.signal,
+    });
+    if (!res.ok) return fallback;
+    const json = (await res.json()) as {
+      elements?: Array<{
+        tags?: Record<string, string>;
+        center?: { lat: number; lon: number };
+        lat?: number;
+        lon?: number;
+      }>;
+    };
+    const elements = json.elements || [];
+    const walkable: Array<{ lat: number; lng: number }> = [];
+    const buildings: Array<{ lat: number; lng: number }> = [];
+
+    for (const el of elements) {
+      const lat = el.center?.lat ?? el.lat;
+      const lng = el.center?.lon ?? el.lon;
+      if (typeof lat !== 'number' || typeof lng !== 'number') continue;
+      if (el.tags?.building) {
+        buildings.push({ lat, lng });
+      } else if (el.tags?.highway || el.tags?.leisure) {
+        walkable.push({ lat, lng });
+      }
+    }
+
+    const maxSafeDist = Math.max(25, targetZone.radius - Math.max(12, radiusM * 0.6));
+    const safeCandidates = walkable.filter((pt) => {
+      const distFromCenter = distanceMeters(
+        targetZone.lat,
+        targetZone.lng,
+        pt.lat,
+        pt.lng
+      );
+      if (distFromCenter > maxSafeDist) return false;
+      const insideBuilding = buildings.some(
+        (b) => distanceMeters(pt.lat, pt.lng, b.lat, b.lng) < 12
+      );
+      return !insideBuilding;
+    });
+
+    if (safeCandidates.length === 0) return fallback;
+    const chosen =
+      safeCandidates[Math.floor(Math.random() * safeCandidates.length)];
+    return {
+      ...fallback,
+      lat: Number(chosen.lat.toFixed(6)),
+      lng: Number(chosen.lng.toFixed(6)),
+    };
+  } catch {
+    return fallback;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export interface ZoneEdgeIndicatorState {

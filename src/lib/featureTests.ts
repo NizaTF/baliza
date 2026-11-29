@@ -611,18 +611,20 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
     'presets_and_achievements',
     'Presets extremos y 20 Logros tryhard',
     () => {
-      assertCondition(BUILT_IN_PRESETS.length >= 7, 'Debe incluir los 4 presets extremos.');
+      assertCondition(BUILT_IN_PRESETS.length >= 8, 'Debe incluir los presets integrados rediseñados.');
       const noStop = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_no_stop');
       const blackout = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_blackout');
       const paparazzi = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_paparazzi');
       const pandemic = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_pandemic_zero');
+      const stealthOps = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_stealth_ops');
       assertCondition(
         Boolean(noStop?.rules.modifiers.antiCampEliminate) &&
           Boolean(blackout?.rules.modifiers.fogEnabled) &&
-          (blackout?.rules.modifiers.fogRadiusM ?? 999) <= 25 &&
+          (blackout?.rules.modifiers.fogRadiusM ?? 999) <= 50 &&
           Boolean(paparazzi?.rules.modifiers.hunterPhotoEnabled) &&
-          Boolean(pandemic?.rules.modifiers.infectionModeEnabled),
-        'Todos los presets extremos deben tener sus reglas activas (Apagón <= 25 m).'
+          Boolean(pandemic?.rules.modifiers.infectionModeEnabled) &&
+          Boolean(stealthOps?.rules.modifiers.stealthStillEnabled),
+        'Todos los presets extremos deben tener sus reglas activas (Pulso Fantasma <= 50 m).'
       );
 
       const listAfterSave = saveCustomPreset('Preset Test Auto', DEFAULT_RULES);
@@ -958,7 +960,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         distanceToDecoyM: 800,
         fogRadiusM: 120,
       });
-      const aliveInsideBlackoutRadius = shouldPlayerBeVisibleOnMap({
+      const aliveInsidePulseRadius = shouldPlayerBeVisibleOnMap({
         isSpectator: false,
         myRole: 'hider',
         otherRole: 'seeker',
@@ -969,31 +971,95 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         isCampExposed: false,
         isClassicHintRevealed: false,
         fogEnabled: true,
-        distanceToOtherM: 15,
-        fogRadiusM: 20,
+        distanceToOtherM: 35,
+        fogRadiusM: 45,
       });
-      const aliveOutsideBlackoutRadius = shouldPlayerBeVisibleOnMap({
+      const aliveOutsidePulseHidden = shouldPlayerBeVisibleOnMap({
         isSpectator: false,
         myRole: 'hider',
         otherRole: 'seeker',
         hidersCanSeeSeekers: true,
         seekersCanSeeHiders: true,
-        stormExposed: true,
+        stormExposed: false,
         isLocOff: false,
-        isCampExposed: true,
-        isClassicHintRevealed: true,
+        isCampExposed: false,
+        isClassicHintRevealed: false,
+        isSpeedExposed: false,
         fogEnabled: true,
-        distanceToOtherM: 35,
-        fogRadiusM: 20,
+        distanceToOtherM: 120,
+        fogRadiusM: 45,
+      });
+      const aliveOutsidePulseSprinting = shouldPlayerBeVisibleOnMap({
+        isSpectator: false,
+        myRole: 'seeker',
+        otherRole: 'hider',
+        hidersCanSeeSeekers: false,
+        seekersCanSeeHiders: false,
+        stormExposed: false,
+        isLocOff: false,
+        isCampExposed: false,
+        isClassicHintRevealed: false,
+        isSpeedExposed: true,
+        fogEnabled: true,
+        distanceToOtherM: 120,
+        fogRadiusM: 45,
+      });
+      const seekerSeesFellowSeeker = shouldPlayerBeVisibleOnMap({
+        isSpectator: false,
+        myRole: 'seeker',
+        otherRole: 'seeker',
+        hidersCanSeeSeekers: false,
+        seekersCanSeeHiders: false,
+        stormExposed: false,
+        isLocOff: false,
+        isCampExposed: false,
+        isClassicHintRevealed: false,
+        fogEnabled: true,
+        distanceToOtherM: 400,
+        fogRadiusM: 45,
+      });
+      const hiderSeesHiderOption = shouldPlayerBeVisibleOnMap({
+        isSpectator: false,
+        myRole: 'hider',
+        otherRole: 'hider',
+        hidersCanSeeSeekers: false,
+        seekersCanSeeHiders: false,
+        hidersCanSeeHiders: true,
+        stormExposed: false,
+        isLocOff: false,
+        isCampExposed: false,
+        isClassicHintRevealed: false,
+        fogEnabled: true,
+        distanceToOtherM: 400,
+        fogRadiusM: 45,
+      });
+      const photoRevealsSeeker = shouldPlayerBeVisibleOnMap({
+        isSpectator: false,
+        myRole: 'hider',
+        otherRole: 'seeker',
+        hidersCanSeeSeekers: false,
+        seekersCanSeeHiders: false,
+        isPhotoChallengeActive: true,
+        stormExposed: false,
+        isLocOff: false,
+        isCampExposed: false,
+        isClassicHintRevealed: false,
+        fogEnabled: true,
+        distanceToOtherM: 500,
+        fogRadiusM: 45,
       });
       assertCondition(
         aliveBlockedByFog === false &&
           spectatorSeesThroughFog === true &&
-          aliveInsideBlackoutRadius === true &&
-          aliveOutsideBlackoutRadius === false &&
+          aliveInsidePulseRadius === true &&
+          aliveOutsidePulseHidden === false &&
+          aliveOutsidePulseSprinting === true &&
+          seekerSeesFellowSeeker === true &&
+          hiderSeesHiderOption === true &&
+          photoRevealsSeeker === true &&
           aliveHiderMissesOtherDecoy === false &&
           spectatorSeesAllDecoys === true,
-        'En Apagón Total los vivos solo se ven dentro del radio bajo, y el espectador ve a todos.'
+        'En Pulso Fantasma los vivos se ven en radio o al esprintar; aliados y fotos se revelan correctamente.'
       );
 
       // 2. Bloqueos anti-trampas de acciones
@@ -1175,6 +1241,50 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           formatModifierCountdownChip(huntById.radar).includes('15s') &&
           formatModifierCountdownChip(huntById.stealth).includes('ON'),
         'En fase de caza debe calcular intervalos restantes y estados activos.'
+      );
+
+      const photoReviewPhase = computeModifierCountdowns({
+        isHuntPhase: true,
+        hideRemainingSec: 0,
+        huntElapsedSec: 50,
+        roundRemainingSec: 25,
+        timeVictoryEnabled: true,
+        myRole: 'seeker',
+        isSpectator: false,
+        matchEnded: false,
+        radarEnabled: false,
+        radarIntervalSec: 20,
+        hunterPhotoEnabled: true,
+        hunterPhotoDelaySec: 15,
+        isPhotoChallengeActive: false,
+        photoChallengeRemainingSec: 0,
+        isPhotoReviewPhase: true,
+        photoReviewRemainingSec: 12.2,
+        hasPhotoChallengeFinished: false,
+        classicHintsEnabled: false,
+        classicHintIntervalSec: 30,
+        classicHintRevealRemainingSec: 0,
+        beaconEnabled: false,
+        isBeaconUnlocked: false,
+        beaconUnlockRemainingSec: 0,
+        panicEndgameEnabled: false,
+        isPanicActive: false,
+        panicWindowSec: 60,
+        panicPingIntervalSec: 15,
+        stealthStillEnabled: false,
+        isMyStealthStill: false,
+        stealthRemainingSec: null,
+        antiCampEnabled: false,
+        antiCampEliminate: false,
+        isMyCampExposed: false,
+        antiCampRemainingSec: null,
+      });
+      const reviewPhotoItem = photoReviewPhase.find((i) => i.id === 'photo');
+      assertCondition(
+        reviewPhotoItem?.status === 'active' &&
+          reviewPhotoItem.label === 'Revisar' &&
+          reviewPhotoItem.remainingSec === 13,
+        'Durante la prórroga de revisión fotográfica debe mostrar el contador de Revisar.'
       );
 
       const ended = computeModifierCountdowns({
