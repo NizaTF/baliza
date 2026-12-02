@@ -41,11 +41,11 @@ export default defineConfig(({command}) => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: base,
-          name: 'Baliza',
-          short_name: 'Baliza',
+          name: 'Baliza Hunt · Escondite GPS',
+          short_name: 'Baliza Hunt',
           lang: 'es',
           description:
-            'Juego multijugador urbano con zonas de cierre en mapa y sincronización en tiempo real.',
+            'Baliza Hunt: juego multijugador urbano de escondite e infección por GPS con zonas de cierre en mapa y sincronización en tiempo real.',
           theme_color: '#059669',
           background_color: '#f8fafc',
           display: 'standalone',

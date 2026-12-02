@@ -1,6 +1,8 @@
 import { didPlayerWinMatch } from './matchOutcome';
+import { computeMatchActivityStats } from './activityStats';
 import {
   ACHIEVEMENT_CATALOG,
+  NON_PLATINUM_IDS,
   loadStatsAndAchievements,
   recordAbilityUsed,
   recordMatchOutcome,
@@ -616,7 +618,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
 
   await runCase(
     'presets_and_achievements',
-    'Presets extremos y 21 Logros tryhard',
+    'Presets extremos y 25 Logros tryhard',
     () => {
       assertCondition(BUILT_IN_PRESETS.length >= 9, 'Debe incluir los presets integrados rediseñados y el de Radio.');
       const noStop = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_no_stop');
@@ -652,9 +654,25 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       assertCondition(
-        ACHIEVEMENT_CATALOG.length === 21 &&
+        ACHIEVEMENT_CATALOG.length === 25 &&
+          NON_PLATINUM_IDS.length === 24 &&
           !ACHIEVEMENT_CATALOG.some((a) => a.id === 'first_match' || a.id === 'survivor'),
-        'El catálogo debe tener exactamente 21 logros tryhard sin logros antiguos.'
+        'El catálogo debe tener exactamente 25 logros tryhard (24 + Platino) sin logros antiguos.'
+      );
+
+      // Validar cálculo de actividad física (km, calorías, pasos, ritmo)
+      const actZero = computeMatchActivityStats({ metersWalked: 0, activeSec: 0 });
+      const actSprint = computeMatchActivityStats({ metersWalked: 2600, activeSec: 1200 });
+      assertCondition(
+        actZero.meters === 0 &&
+          actZero.caloriesKcal === 0 &&
+          actZero.estimatedSteps === 0 &&
+          actZero.paceMinPerKm === null &&
+          actSprint.km === 2.6 &&
+          actSprint.caloriesKcal >= 150 &&
+          actSprint.estimatedSteps === Math.round(2600 * 1.32) &&
+          actSprint.avgSpeedKmh > 7,
+        'computeMatchActivityStats debe calcular km, calorías, pasos y velocidad media correctamente.'
       );
 
       const prevAchievementsBackup = safeLocalGet('baliza_achievements_v2');
@@ -664,25 +682,52 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       try {
         resetAchievementsForTests();
         recordAbilityUsed();
+        // Partida 1: cumple requisitos individuales (>= 2.500 m y >= 200 kcal), pero la dificultad subida exige 2 partidas para Sin Frenos, Bolsillo e Intocable
         const res1 = recordMatchOutcome({
-          matchKey: `test_nostop_${Date.now()}`,
+          matchKey: `test_nostop_1_${Date.now()}`,
           didWin: true,
           myRole: 'hider',
           winReason: 'time_expired',
-          metersWalked: 1350,
+          metersWalked: 3600,
+          activeSec: 1400,
           catchesByMe: 0,
           infectionsByMe: 0,
           activatedBeaconByMe: false,
           contractsCompletedByMe: 0,
           antiCampEliminate: true,
           hadAntiCampWarning: false,
-          pocketCompassRatio: 0.8,
+          pocketCompassRatio: 0.85,
         });
         assertCondition(
-          res1.newlyUnlocked.some((a) => a.id === 'no_stop_win') &&
-            res1.newlyUnlocked.some((a) => a.id === 'pocket_pure_win') &&
-            res1.newlyUnlocked.some((a) => a.id === 'untouchable_time'),
-          'Debe desbloquear Corazón a 200, Modo Bolsillo Puro e Intocable.'
+          res1.newlyUnlocked.some((a) => a.id === 'single_match_2500m') &&
+            res1.newlyUnlocked.some((a) => a.id === 'calorie_burst_200') &&
+            !res1.newlyUnlocked.some((a) => a.id === 'no_stop_win') &&
+            !res1.newlyUnlocked.some((a) => a.id === 'pocket_pure_win') &&
+            !res1.newlyUnlocked.some((a) => a.id === 'untouchable_time'),
+          'Con 1 partida intensa (3.600 m / >=200 kcal) desbloquea Corredor de Fondo y Sesión Explosiva, y exige 2 partidas para Sin Frenos, Bolsillo e Intocable.'
+        );
+
+        // Partida 2: completa el segundo triunfo exigido
+        const res1b = recordMatchOutcome({
+          matchKey: `test_nostop_2_${Date.now()}`,
+          didWin: true,
+          myRole: 'hider',
+          winReason: 'time_expired',
+          metersWalked: 1950,
+          activeSec: 900,
+          catchesByMe: 0,
+          infectionsByMe: 0,
+          activatedBeaconByMe: false,
+          contractsCompletedByMe: 0,
+          antiCampEliminate: true,
+          hadAntiCampWarning: false,
+          pocketCompassRatio: 0.85,
+        });
+        assertCondition(
+          res1b.newlyUnlocked.some((a) => a.id === 'no_stop_win') &&
+            res1b.newlyUnlocked.some((a) => a.id === 'pocket_pure_win') &&
+            res1b.newlyUnlocked.some((a) => a.id === 'untouchable_time'),
+          'Con la 2ª partida debe desbloquear Sin Frenos, Modo Bolsillo Puro e Intocable.'
         );
 
         const res2 = recordMatchOutcome({
@@ -691,8 +736,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           myRole: 'seeker',
           winReason: 'all_caught',
           metersWalked: 900,
+          activeSec: 720,
           catchesByMe: 0,
-          infectionsByMe: 3,
+          infectionsByMe: 4,
           activatedBeaconByMe: false,
           contractsCompletedByMe: 3,
           infectionModeEnabled: true,
@@ -706,23 +752,30 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         });
         assertCondition(
           res2.newlyUnlocked.some((a) => a.id === 'patient_zero_solo') &&
-            res2.newlyUnlocked.some((a) => a.id === 'contract_triple') &&
-            res2.newlyUnlocked.some((a) => a.id === 'double_infection_fast') &&
-            res2.newlyUnlocked.some((a) => a.id === 'tech_hunter') &&
-            res2.newlyUnlocked.some((a) => a.id === 'radio_operator'),
-          'Debe desbloquear Paciente Cero Absoluto, Sicario Implacable, Brotes en Cadena, Cazador Tecnológico y Frecuencia Limpia.'
+            !res2.newlyUnlocked.some((a) => a.id === 'contract_triple') &&
+            !res2.newlyUnlocked.some((a) => a.id === 'radio_operator'),
+          'Debe desbloquear Paciente Cero Absoluto con 4 infecciones y exigir 2 partidas para Sicario y Frecuencia Limpia.'
         );
 
         const loaded = loadStatsAndAchievements();
         const plat = loaded.achievements.find((a) => a.id === 'platinum_master');
         assertCondition(
-          Boolean(plat && !plat.unlocked && plat.current < 20),
-          'El Platino solo se desbloquea al completar los otros 20 logros.'
+          Boolean(
+            plat &&
+              !plat.unlocked &&
+              plat.target === 24 &&
+              plat.current < 24 &&
+              loaded.stats.totalCaloriesKcal >= 200 &&
+              loaded.stats.totalSteps > 0 &&
+              loaded.stats.bestMatchMeters === 3600
+          ),
+          'El Platino exige los 24 logros y se acumulan calorías, pasos y récords reales.'
         );
 
-        // Verificar que el modo debug no suma ni desbloquea logros
+        // Verificar que el modo debug no suma ni desbloquea logros ni estadísticas físicas
         const matchesBeforeDebug = loaded.stats.matchesPlayed;
         const abilitiesBeforeDebug = loaded.stats.abilitiesUsed;
+        const caloriesBeforeDebug = loaded.stats.totalCaloriesKcal;
         const debugAbilityRes = recordAbilityUsed({ isDebugMode: true });
         const debugMatchRes = recordMatchOutcome({
           matchKey: `test_debug_ignored_${Date.now()}`,
@@ -730,6 +783,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           myRole: 'hider',
           winReason: 'time_expired',
           metersWalked: 5000,
+          activeSec: 1800,
           catchesByMe: 0,
           infectionsByMe: 0,
           activatedBeaconByMe: false,
@@ -743,8 +797,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           debugAbilityRes.length === 0 &&
             debugMatchRes.newlyUnlocked.length === 0 &&
             loadStatsAndAchievements().stats.matchesPlayed === matchesBeforeDebug &&
-            loadStatsAndAchievements().stats.abilitiesUsed === abilitiesBeforeDebug,
-          'El modo debug no debe contar ni desbloquear logros.'
+            loadStatsAndAchievements().stats.abilitiesUsed === abilitiesBeforeDebug &&
+            loadStatsAndAchievements().stats.totalCaloriesKcal === caloriesBeforeDebug,
+          'El modo debug no debe contar logros ni sumar km o calorías.'
         );
 
         // Verificar reseteo completo de logros y estadísticas
@@ -753,26 +808,31 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         assertCondition(
           afterReset.stats.matchesPlayed === 0 &&
             afterReset.stats.wins === 0 &&
+            afterReset.stats.totalCaloriesKcal === 0 &&
+            afterReset.stats.totalSteps === 0 &&
             afterReset.achievements.every((a) => !a.unlocked),
-          'resetAllAchievements debe reiniciar logros y estadísticas a cero.'
+          'resetAllAchievements debe reiniciar logros y estadísticas físicas a cero.'
         );
 
         // Restaurar progreso de la prueba para continuar las validaciones de cosméticos
         recordAbilityUsed();
-        recordMatchOutcome({
-          matchKey: `test_reseed_${Date.now()}`,
-          didWin: true,
-          myRole: 'hider',
-          winReason: 'time_expired',
-          metersWalked: 1350,
-          catchesByMe: 0,
-          infectionsByMe: 0,
-          activatedBeaconByMe: false,
-          contractsCompletedByMe: 0,
-          antiCampEliminate: true,
-          hadAntiCampWarning: false,
-          pocketCompassRatio: 0.8,
-        });
+        for (let k = 0; k < 2; k += 1) {
+          recordMatchOutcome({
+            matchKey: `test_reseed_${k}_${Date.now()}`,
+            didWin: true,
+            myRole: 'hider',
+            winReason: 'time_expired',
+            metersWalked: 1950,
+            activeSec: 900,
+            catchesByMe: 0,
+            infectionsByMe: 0,
+            activatedBeaconByMe: false,
+            contractsCompletedByMe: 0,
+            antiCampEliminate: true,
+            hadAntiCampWarning: false,
+            pocketCompassRatio: 0.85,
+          });
+        }
 
         const missingRewards = ACHIEVEMENT_CATALOG.filter(
           (a) => getCosmeticsForAchievement(a.id).length === 0
@@ -781,9 +841,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         assertCondition(
           missingRewards.length === 0 &&
             !hasTitle &&
-            ALL_COSMETICS.length === 22 &&
+            ALL_COSMETICS.length === 26 &&
             getCosmeticsForAchievement('platinum_master').length === 2,
-          'Todos los 21 logros deben otorgar color de texto o efecto de icono (Platino ambos).'
+          'Todos los 25 logros deben otorgar color de texto o efecto de icono (Platino ambos).'
         );
 
         const unlockedIds = new Set(
@@ -905,7 +965,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           'Al volver a activar el modo debug se restauran los cosméticos guardados.'
         );
 
-        return `${BUILT_IN_PRESETS.length} presets, ${loaded.achievements.filter((a) => a.unlocked).length}/21 logros y ${ALL_COSMETICS.length} cosméticos validados.`;
+        return `${BUILT_IN_PRESETS.length} presets, ${loaded.achievements.filter((a) => a.unlocked).length}/${ACHIEVEMENT_CATALOG.length} logros y ${ALL_COSMETICS.length} cosméticos validados.`;
       } finally {
         if (prevAchievementsBackup !== null) {
           safeLocalSet('baliza_achievements_v2', prevAchievementsBackup);

@@ -82,17 +82,17 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
 
         <div className="overflow-y-auto p-5 space-y-5">
           {/* Resumen numérico */}
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
               <Trophy className="mx-auto h-4 w-4 text-emerald-600" aria-hidden="true" />
-              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              <p className="mt-1 font-mono text-base sm:text-lg font-bold tabular-nums text-slate-900">
                 {stats.wins}/{stats.matchesPlayed}
               </p>
               <p className="text-[11px] font-medium text-slate-500">Victorias</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
               <Footprints className="mx-auto h-4 w-4 text-sky-600" aria-hidden="true" />
-              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              <p className="mt-1 font-mono text-base sm:text-lg font-bold tabular-nums text-slate-900">
                 {stats.totalMeters >= 1000
                   ? `${(stats.totalMeters / 1000).toFixed(1)} km`
                   : `${stats.totalMeters} m`}
@@ -100,8 +100,15 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
               <p className="text-[11px] font-medium text-slate-500">Distancia</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
-              <Flame className="mx-auto h-4 w-4 text-amber-600" aria-hidden="true" />
-              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">
+              <Flame className="mx-auto h-4 w-4 text-orange-600" aria-hidden="true" />
+              <p className="mt-1 font-mono text-base sm:text-lg font-bold tabular-nums text-slate-900">
+                {Math.round(stats.totalCaloriesKcal).toLocaleString('es-ES')}
+              </p>
+              <p className="text-[11px] font-medium text-slate-500">kcal totales</p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
+              <Award className="mx-auto h-4 w-4 text-amber-600" aria-hidden="true" />
+              <p className="mt-1 font-mono text-base sm:text-lg font-bold tabular-nums text-slate-900">
                 {stats.bestWinStreak}
               </p>
               <p className="text-[11px] font-medium text-slate-500">Mejor racha</p>
@@ -255,7 +262,8 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
                               />
                             ) : (
                               <span className="font-mono text-xs font-semibold tabular-nums text-slate-500 shrink-0">
-                                {Math.min(item.current, item.target)}/{item.target}
+                                {Math.min(item.current, item.target).toLocaleString('es-ES')}/
+                                {item.target.toLocaleString('es-ES')}
                               </span>
                             )}
                           </div>

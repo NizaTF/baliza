@@ -306,6 +306,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Explicación visual breve y directa */}
         <div className="space-y-6 lg:col-span-5">
           <div className="space-y-2.5">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-700">
+              Baliza Hunt · Escondite GPS
+            </p>
             <h2 className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance leading-[1.12]">
               Escondite en el mundo real sobre el mapa
             </h2>

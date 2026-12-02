@@ -3,25 +3,70 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Baliza</title>
-    <meta name="description" content="Escondite multijugador en tiempo real sobre el mapa. Crea una sala, configura la zona segura y juega desde el móvil." />
-    <meta property="og:title" content="Baliza" />
-    <meta property="og:description" content="Escondite multijugador en tiempo real sobre el mapa. Crea una sala, configura la zona segura y juega desde el móvil." />
+    <title>Baliza Hunt — Escondite Urbano por GPS en el Mapa</title>
+    <meta name="description" content="Baliza Hunt es un juego multijugador de escondite e infección por GPS en tiempo real sobre el mapa. Crea una sala, configura la zona segura y juega gratis desde el móvil." />
+    <meta name="keywords" content="Baliza Hunt, Baliza juego GPS, escondite GPS en tiempo real, juego multijugador mapa, modo infeccion calle, pillapilla GPS, juego aire libre" />
+    <meta name="author" content="NizaTF" />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:site_name" content="Baliza Hunt" />
+    <meta property="og:locale" content="es_ES" />
+    <meta property="og:title" content="Baliza Hunt — Escondite Urbano por GPS en el Mapa" />
+    <meta property="og:description" content="Baliza Hunt es un juego multijugador de escondite e infección por GPS en tiempo real sobre el mapa. Crea una sala, configura la zona segura y juega gratis desde el móvil." />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="./og-image.jpg" />
+    <meta property="og:image:alt" content="Emblema de radar táctico y baliza GPS de Baliza Hunt" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Baliza Hunt — Escondite Urbano por GPS en el Mapa" />
+    <meta name="twitter:description" content="Escondite e infección multijugador por GPS en tiempo real sobre el mapa, directo en el navegador y sin cuentas." />
+    <meta name="twitter:image" content="./og-image.jpg" />
     <meta name="theme-color" content="#059669" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Baliza" />
+    <meta name="apple-mobile-web-app-title" content="Baliza Hunt" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Lora:wght@500;600;700&family=Nunito:wght@500;600;700;800&family=Outfit:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": ["WebApplication", "VideoGame"],
+        "name": "Baliza Hunt",
+        "alternateName": ["Baliza", "Baliza Escondite GPS", "Baliza Urban Hunt"],
+        "description": "Juego multijugador urbano de escondite, extracción e infección por GPS en tiempo real sobre el mapa sin registro.",
+        "applicationCategory": "GameApplication",
+        "operatingSystem": "Android, iOS, Web",
+        "inLanguage": "es",
+        "isAccessibleForFree": true,
+        "author": {
+          "@type": "Person",
+          "name": "NizaTF"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "EUR"
+        }
+      }
+    </script>
     <script>
       (function () {
         try {
+          var cleanUrl = window.location.origin + window.location.pathname;
+          var canonical = document.createElement('link');
+          canonical.setAttribute('rel', 'canonical');
+          canonical.setAttribute('href', cleanUrl);
+          document.head.appendChild(canonical);
+          var ogUrl = document.querySelector('meta[property="og:url"]');
+          if (!ogUrl) {
+            ogUrl = document.createElement('meta');
+            ogUrl.setAttribute('property', 'og:url');
+            document.head.appendChild(ogUrl);
+          }
+          ogUrl.setAttribute('content', cleanUrl);
+
           var host = window.location.hostname || '';
           var isDevHost =
             host.indexOf('ais-dev-') === 0 ||

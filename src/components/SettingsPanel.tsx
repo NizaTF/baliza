@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Check, Coffee, ExternalLink, Lock, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
+import { Activity, Award, Check, Coffee, ExternalLink, Flame, Footprints, Lock, SlidersHorizontal, Sparkles, Timer, Volume2, X } from 'lucide-react';
 import { AchievementsModal } from './AchievementsModal';
 import {
   loadStatsAndAchievements,
   subscribeAchievements,
 } from '../lib/achievements';
+import {
+  formatActivityCalories,
+  formatActivityDistance,
+  formatActivityDuration,
+} from '../lib/activityStats';
 import {
   AVATAR_EFFECT_COSMETICS,
   CosmeticKind,
@@ -128,9 +133,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     []
   );
 
-  const unlockedAchievementIds = useMemo(() => {
-    const { achievements } = loadStatsAndAchievements();
-    return new Set(achievements.filter((a) => a.unlocked).map((a) => a.id));
+  const { stats: playerStats, unlockedAchievementIds } = useMemo(() => {
+    const { stats, achievements } = loadStatsAndAchievements();
+    return {
+      stats,
+      unlockedAchievementIds: new Set(
+        achievements.filter((a) => a.unlocked).map((a) => a.id)
+      ),
+    };
   }, [localAchievementsOpen, achievementsVersion]);
 
   const equippedCosmetics = useMemo(
@@ -542,6 +552,83 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           })()}
         </section>
 
+        {/* 0.8. Tu actividad acumulada (kilómetros, calorías, pasos y récords) */}
+        <section className="py-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Activity className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Tu actividad acumulada
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenAchievements) {
+                  onOpenAchievements();
+                } else {
+                  setLocalAchievementsOpen(true);
+                }
+              }}
+              className="text-xs font-semibold text-emerald-700 hover:underline"
+            >
+              Ver logros ({unlockedAchievementIds.size})
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <Footprints className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                <span>Distancia total</span>
+              </div>
+              <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900">
+                {formatActivityDistance(playerStats.totalMeters)}
+              </p>
+              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                Mejor: {formatActivityDistance(playerStats.bestMatchMeters)}
+              </p>
+            </div>
+
+            <div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:col-span-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <Flame className="h-3.5 w-3.5 text-orange-600" aria-hidden="true" />
+                <span>Calorías quemadas</span>
+              </div>
+              <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900">
+                {formatActivityCalories(playerStats.totalCaloriesKcal)}
+              </p>
+              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                Récord: {playerStats.bestMatchCaloriesKcal.toLocaleString('es-ES')} kcal
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <Timer className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Pasos y tiempo</span>
+              </div>
+              <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900">
+                {playerStats.totalSteps.toLocaleString('es-ES')} pasos
+              </p>
+              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                Activo: {formatActivityDuration(playerStats.totalActiveSec)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="font-mono tabular-nums">
+              Partidas: <strong className="text-slate-800">{playerStats.matchesPlayed}</strong> · Victorias:{' '}
+              <strong className="text-slate-800">{playerStats.wins}</strong> · Capturas:{' '}
+              <strong className="text-slate-800">{playerStats.totalCatches + playerStats.totalInfections}</strong>
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Solo partidas reales (sin modo debug)
+            </span>
+          </div>
+        </section>
+
         {/* 1. Tema y Fuente */}
         <section className="py-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-900">Apariencia</h2>
@@ -757,7 +844,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onClick={handleVersionTap}
                 className="text-sm font-semibold text-slate-900 select-none cursor-default touch-manipulation"
               >
-                Baliza · v{APP_VERSION}
+                Baliza Hunt · v{APP_VERSION}
               </p>
               <p className="text-xs text-slate-500 select-none cursor-default">
                 Creado por <strong className="text-slate-700">{APP_AUTHOR}</strong>

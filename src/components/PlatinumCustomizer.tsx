@@ -8,6 +8,7 @@ import {
   sanitizePlatinumAvatarCustomization,
   sanitizePlatinumNameCustomization,
 } from '../lib/cosmetics';
+import { NON_PLATINUM_IDS } from '../lib/achievements';
 import { sanitizeHexColor } from '../lib/storage';
 import {
   PlatinumAvatarCustomization,
@@ -197,7 +198,7 @@ export const PlatinumCustomizer: React.FC<PlatinumCustomizerProps> = ({
                 Estudio Platino · 100 % Personalizable
               </h2>
               <p className="text-xs text-slate-500 truncate">
-                Recompensa por completar los 20 logros de Baliza
+                Recompensa por completar los {NON_PLATINUM_IDS.length} logros de Baliza Hunt
               </p>
             </div>
           </div>

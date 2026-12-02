@@ -79,8 +79,8 @@ export const ShareAppButton: React.FC<ShareAppButtonProps> = ({
 
     const shareUrl = getCleanAppShareUrl();
     const shareData: ShareData = {
-      title: 'Baliza · Escondite GPS en el mapa',
-      text: 'Juega conmigo al escondite e infección por GPS en el mapa con Baliza, directo en el navegador y sin crear cuenta:',
+      title: 'Baliza Hunt · Escondite Urbano por GPS',
+      text: 'Juega conmigo a Baliza Hunt, escondite e infección por GPS en el mapa directo en el navegador y sin crear cuenta:',
       url: shareUrl,
     };
 
@@ -128,7 +128,7 @@ export const ShareAppButton: React.FC<ShareAppButtonProps> = ({
         ) : (
           <>
             <Share2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-            <span>Compartir Baliza con amigos</span>
+            <span>Compartir Baliza Hunt con amigos</span>
           </>
         )}
       </button>
@@ -165,7 +165,7 @@ export const ShareAppButton: React.FC<ShareAppButtonProps> = ({
     <button
       type="button"
       onClick={() => void handleShareApp()}
-      aria-label="Compartir Baliza con amigos"
+      aria-label="Compartir Baliza Hunt con amigos"
       title="Compartir web con amigos"
       className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
         isDone

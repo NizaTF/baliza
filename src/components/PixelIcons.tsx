@@ -5,7 +5,7 @@ interface IconProps {
 }
 
 /**
- * Icono pixel-art oficial de Baliza: bandera/radar pixelado amigable estilo retro.
+ * Icono pixel-art oficial de Baliza Hunt: radar táctico + baliza GPS luminosa.
  */
 export const PixelBalizaMark: React.FC<IconProps> = ({ className = 'h-8 w-8' }) => (
   <svg
@@ -14,16 +14,28 @@ export const PixelBalizaMark: React.FC<IconProps> = ({ className = 'h-8 w-8' }) 
     className={`${className} pixelated`}
     aria-hidden="true"
   >
+    {/* Marco exterior octogonal oscuro */}
     <rect x="2" y="1" width="12" height="14" fill="#09090B" />
-    <rect x="3" y="2" width="10" height="12" fill="#FFFFFF" />
-    {/* Mástil */}
-    <rect x="5" y="4" width="1" height="9" fill="#09090B" />
-    <rect x="4" y="12" width="4" height="1" fill="#09090B" />
-    {/* Bandera magenta/turquesa Danganronpa */}
-    <rect x="6" y="4" width="6" height="4" fill="#FF1E6E" />
-    <rect x="7" y="5" width="3" height="2" fill="#FACC15" />
-    {/* Onda verde */}
-    <rect x="9" y="10" width="2" height="2" fill="#059669" />
+    <rect x="1" y="2" width="14" height="12" fill="#09090B" />
+    {/* Fondo radar nocturno y borde esmeralda */}
+    <rect x="2" y="2" width="12" height="12" fill="#064E3B" />
+    <rect x="3" y="3" width="10" height="10" fill="#0F172A" />
+    {/* Arcos de radar */}
+    <rect x="4" y="4" width="2" height="1" fill="#10B981" />
+    <rect x="10" y="4" width="2" height="1" fill="#10B981" />
+    <rect x="4" y="5" width="1" height="2" fill="#10B981" />
+    <rect x="11" y="5" width="1" height="2" fill="#10B981" />
+    <rect x="4" y="11" width="8" height="1" fill="#059669" />
+    {/* Silueta baliza GPS central */}
+    <rect x="6" y="4" width="4" height="5" fill="#FFFFFF" />
+    <rect x="5" y="5" width="6" height="3" fill="#FFFFFF" />
+    <rect x="7" y="9" width="2" height="2" fill="#34D399" />
+    <rect x="7" y="11" width="2" height="1" fill="#FACC15" />
+    {/* Núcleo luminoso de señal */}
+    <rect x="7" y="5" width="2" height="2" fill="#FF1E6E" />
+    <rect x="7" y="6" width="1" height="1" fill="#FACC15" />
+    {/* Destello esquina radar */}
+    <rect x="11" y="3" width="1" height="1" fill="#34D399" />
   </svg>
 );
 

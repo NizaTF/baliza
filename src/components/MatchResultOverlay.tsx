@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Clock,
   Eye,
   Flag,
+  Flame,
+  Footprints,
   MapPin,
   Radio,
   Route,
@@ -12,6 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { AchievementDef, recordMatchOutcome } from '../lib/achievements';
+import {
+  computeMatchActivityStats,
+  formatActivityCalories,
+  formatActivityDistance,
+  formatActivityDuration,
+} from '../lib/activityStats';
 import { cosmeticKindLabel, getCosmeticsForAchievement } from '../lib/cosmetics';
 import { didPlayerWinMatch } from '../lib/matchOutcome';
 import {
@@ -226,6 +235,31 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     roles,
   });
 
+  const myActiveSec = useMemo(() => {
+    const fullSec = Math.max(10, Math.round(matchDurationSec));
+    if (!currentPlayerId) return fullSec;
+    const myCaught = caughtMap[currentPlayerId];
+    if (!myCaught || !matchStartedAt) return fullSec;
+    const startMs = new Date(matchStartedAt).getTime();
+    const caughtMs = new Date(myCaught.at).getTime();
+    if (Number.isNaN(startMs) || Number.isNaN(caughtMs)) return fullSec;
+    const elapsedSec = Math.round((caughtMs - (startMs + rouletteDurationMs)) / 1000);
+    return Math.max(10, Math.min(fullSec, elapsedSec));
+  }, [currentPlayerId, caughtMap, matchStartedAt, rouletteDurationMs, matchDurationSec]);
+
+  const myMetersWalked = currentPlayerId
+    ? recapRoutes[currentPlayerId]?.totalMeters ?? 0
+    : 0;
+
+  const myActivityStats = useMemo(
+    () =>
+      computeMatchActivityStats({
+        metersWalked: myMetersWalked,
+        activeSec: myActiveSec,
+      }),
+    [myMetersWalked, myActiveSec]
+  );
+
   useEffect(() => {
     if (recordedOutcomeRef.current || !currentPlayerId) return;
     recordedOutcomeRef.current = true;
@@ -246,7 +280,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       .filter((t) => !Number.isNaN(t))
       .sort((a, b) => a - b);
     const hadFastDoubleInfection = myInfectionTimes.some(
-      (t, idx) => idx > 0 && t - myInfectionTimes[idx - 1] <= 45000
+      (t, idx) => idx > 0 && t - myInfectionTimes[idx - 1] <= 35000
     );
 
     const nonSystemEvents = [
@@ -283,6 +317,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       myRole,
       winReason,
       metersWalked,
+      activeSec: myActiveSec,
       catchesByMe,
       infectionsByMe,
       activatedBeaconByMe,
@@ -319,6 +354,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     infectionModeEnabled,
     effectiveInitialSeekers,
     matchDurationSec,
+    myActiveSec,
     achievementContext,
     isDebugMode,
   ]);
@@ -1051,6 +1087,48 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                         </span>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {currentPlayerId && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Activity className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                      <span>Tu actividad en la partida</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-500">
+                      {formatActivityDuration(myActivityStats.activeSec)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 divide-x divide-slate-200 text-center">
+                    <div className="px-1">
+                      <p className="font-mono text-sm sm:text-base font-bold tabular-nums text-slate-900">
+                        {formatActivityDistance(myActivityStats.meters)}
+                      </p>
+                      <p className="inline-flex items-center justify-center gap-1 text-[11px] text-slate-500">
+                        <Footprints className="h-3 w-3 text-sky-600" aria-hidden="true" />
+                        <span>Distancia</span>
+                      </p>
+                    </div>
+                    <div className="px-1">
+                      <p className="font-mono text-sm sm:text-base font-bold tabular-nums text-slate-900">
+                        {formatActivityCalories(myActivityStats.caloriesKcal)}
+                      </p>
+                      <p className="inline-flex items-center justify-center gap-1 text-[11px] text-slate-500">
+                        <Flame className="h-3 w-3 text-orange-600" aria-hidden="true" />
+                        <span>Quemadas</span>
+                      </p>
+                    </div>
+                    <div className="px-1">
+                      <p className="font-mono text-sm sm:text-base font-bold tabular-nums text-slate-900">
+                        {myActivityStats.estimatedSteps.toLocaleString('es-ES')}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Pasos · {myActivityStats.avgSpeedKmh.toFixed(1)} km/h
+                      </p>
+                    </div>
                   </div>
                 </div>
               )}

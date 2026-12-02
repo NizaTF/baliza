@@ -2226,7 +2226,10 @@ export default function App() {
             className="inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             <PixelBalizaMark className="h-6 w-6 shrink-0" />
-            <span>Baliza</span>
+            <span>
+              Baliza{' '}
+              <span className="text-emerald-600 font-extrabold">Hunt</span>
+            </span>
           </button>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

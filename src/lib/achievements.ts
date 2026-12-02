@@ -1,5 +1,6 @@
-import { safeLocalGet, safeLocalRemove, safeLocalSet } from './safeStorage';
 import { MatchWinReason } from '../types/game';
+import { computeMatchActivityStats } from './activityStats';
+import { safeLocalGet, safeLocalRemove, safeLocalSet } from './safeStorage';
 
 export type AchievementCategory =
   | 'presets'
@@ -12,8 +13,8 @@ export const ACHIEVEMENT_CATEGORY_LABELS: Record<AchievementCategory, string> = 
   presets: 'Presets y Modos Extremos',
   infection: 'Modo Infección',
   objectives: 'Baliza, Contratos y Caos',
-  tactics: 'Habilidades, Brújula y Pistas',
-  career: 'Carrera Legendaria y Platino',
+  tactics: 'Habilidades, Brújula y Ritmo',
+  career: 'Carrera Legendaria, Actividad y Platino',
 };
 
 export interface PlayerStats {
@@ -22,6 +23,13 @@ export interface PlayerStats {
   hiderWins: number;
   seekerWins: number;
   totalMeters: number;
+  totalCaloriesKcal: number;
+  totalSteps: number;
+  totalActiveSec: number;
+  bestMatchMeters: number;
+  bestMatchCaloriesKcal: number;
+  marathonMatchHits: number;
+  calorieBurnMatchHits: number;
   totalCatches: number;
   totalInfections: number;
   beaconExtractions: number;
@@ -70,6 +78,7 @@ export interface MatchOutcomeInput {
   myRole: 'seeker' | 'hider';
   winReason?: MatchWinReason;
   metersWalked: number;
+  activeSec?: number;
   catchesByMe: number;
   infectionsByMe: number;
   activatedBeaconByMe: boolean;
@@ -137,6 +146,13 @@ const DEFAULT_STATS: PlayerStats = {
   hiderWins: 0,
   seekerWins: 0,
   totalMeters: 0,
+  totalCaloriesKcal: 0,
+  totalSteps: 0,
+  totalActiveSec: 0,
+  bestMatchMeters: 0,
+  bestMatchCaloriesKcal: 0,
+  marathonMatchHits: 0,
+  calorieBurnMatchHits: 0,
   totalCatches: 0,
   totalInfections: 0,
   beaconExtractions: 0,
@@ -163,7 +179,7 @@ const DEFAULT_STATS: PlayerStats = {
   recordedMatchKeys: [],
 };
 
-const NON_PLATINUM_IDS = [
+export const NON_PLATINUM_IDS = [
   'no_stop_win',
   'blackout_win',
   'photo_close_win',
@@ -180,10 +196,14 @@ const NON_PLATINUM_IDS = [
   'tech_hunter',
   'pocket_pure_win',
   'bloodhound_5',
+  'single_match_2500m',
   'infernal_streak_5',
   'dual_legend_10',
   'ultramarathon_25k',
   'supreme_reaper_50',
+  'calorie_burst_200',
+  'calories_3000',
+  'steps_60k',
 ];
 
 export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
@@ -193,9 +213,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'presets',
     title: 'Sin Frenos',
     description:
-      'Gana en Sin Frenos (anti-camper mortal) sin avisos de quietud y recorriendo >= 1.200 m.',
+      'Gana 2 partidas en Sin Frenos (anti-camper mortal) sin avisos de quietud y recorriendo >= 1.800 m.',
     icon: '🏃',
-    target: 1,
+    target: 2,
     getValue: (s) => s.noStopWins,
   },
   {
@@ -203,9 +223,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'presets',
     title: 'Pulso Fantasma',
     description:
-      'Gana una partida en Pulso Fantasma (sensor <= 50 m y sin radar) burlando la detección.',
+      'Gana 2 partidas en Pulso Fantasma (sensor <= 45 m y sin radar) burlando la detección.',
     icon: '⚡',
-    target: 1,
+    target: 2,
     getValue: (s) => s.blackoutWins,
   },
   {
@@ -213,7 +233,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'presets',
     title: 'Blitz Fotográfico',
     description:
-      'Completa Foto con el cazador y gana como fugitivo con un buscador a < 25 m al terminar.',
+      'Completa el reto Foto y gana como fugitivo con un buscador a < 18 m y >= 600 m recorridos.',
     icon: '📸',
     target: 1,
     getValue: (s) => s.photoCloseWins,
@@ -223,9 +243,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'presets',
     title: 'Bailando en el Borde',
     description:
-      'Llega a la última zona de tormenta y aguanta >= 10 s fuera de zona antes de ganar.',
+      'Llega a la última zona y aguanta >= 15 s fuera de tormenta antes de ganar en 2 partidas.',
     icon: '🌪️',
-    target: 1,
+    target: 2,
     getValue: (s) => s.stormEdgeWins,
   },
   {
@@ -233,9 +253,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'presets',
     title: 'Frecuencia Limpia',
     description:
-      'Gana una partida con el Modo Radio activo comunicándote por llamada.',
+      'Gana 2 partidas con el Modo Radio activo comunicándote por llamada.',
     icon: '📻',
-    target: 1,
+    target: 2,
     getValue: (s) => s.radioWins,
   },
 
@@ -245,7 +265,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'infection',
     title: 'Paciente Cero Absoluto',
     description:
-      'Empieza como único infectado inicial, infecta a >= 3 rivales y gana en solitario.',
+      'Empieza como único infectado inicial, infecta a >= 4 rivales y gana en solitario.',
     icon: '☣️',
     target: 1,
     getValue: (s) => s.patientZeroSoloWins,
@@ -255,7 +275,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'infection',
     title: 'Último Humano en Pie',
     description:
-      'Gana como fugitivo en Infección siendo el último vivo contra >= 3 infectados.',
+      'Gana como fugitivo en Infección siendo el último vivo contra >= 4 infectados.',
     icon: '🧬',
     target: 1,
     getValue: (s) => s.lastHumanWins,
@@ -264,9 +284,10 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     id: 'double_infection_fast',
     category: 'infection',
     title: 'Brotes en Cadena',
-    description: 'Infecta a 2 fugitivos en menos de 45 s en una misma partida.',
+    description:
+      'Infecta a 2 fugitivos en menos de 35 s en una misma partida en 2 ocasiones.',
     icon: '⚡',
-    target: 1,
+    target: 2,
     getValue: (s) => s.fastDoubleInfections,
   },
 
@@ -276,9 +297,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'objectives',
     title: 'Extracción en el Último Suspiro',
     description:
-      'Activa la Baliza verde quedando < 20 s de partida o con un buscador a < 30 m.',
+      'Activa la Baliza verde quedando < 15 s o con un buscador a < 20 m en 2 partidas.',
     icon: '🚩',
-    target: 1,
+    target: 2,
     getValue: (s) => s.clutchBeacons,
   },
   {
@@ -286,9 +307,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'objectives',
     title: 'Sicario Implacable',
     description:
-      'Completa 3 contratos asignados en una sola partida de Caza por Objetivos.',
+      'Completa >= 3 contratos asignados en una sola partida en 2 ocasiones.',
     icon: '🎯',
-    target: 1,
+    target: 2,
     getValue: (s) => s.tripleContractMatches,
   },
   {
@@ -296,21 +317,21 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'objectives',
     title: 'Al Límite del Caos',
     description:
-      'Atrapa al último fugitivo durante los últimos 30 s con Recta Final Frenética.',
+      'Atrapa al último fugitivo en los últimos 20 s con Recta Final Frenética en 2 partidas.',
     icon: '⏱️',
-    target: 1,
+    target: 2,
     getValue: (s) => s.panicLastCatches,
   },
 
-  // Habilidades, Brújula y Pistas
+  // Habilidades, Brújula y Ritmo
   {
     id: 'untouchable_time',
     category: 'tactics',
     title: 'Intocable',
     description:
-      'Gana como fugitivo por tiempo sin usar habilidades (0) ni activar la baliza.',
+      'Gana 2 partidas como fugitivo por tiempo sin usar habilidades (0), sin baliza y recorriendo >= 800 m.',
     icon: '🛡️',
-    target: 1,
+    target: 2,
     getValue: (s) => s.untouchableWins,
   },
   {
@@ -318,9 +339,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'tactics',
     title: 'Fantasma Urbano',
     description:
-      'Gana como fugitivo tras usar Señuelo y Silencio en la misma partida.',
+      'Gana 2 partidas como fugitivo tras usar Señuelo y Silencio en la misma ronda.',
     icon: '🎭',
-    target: 1,
+    target: 2,
     getValue: (s) => s.urbanGhostWins,
   },
   {
@@ -328,9 +349,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'tactics',
     title: 'Cazador Tecnológico',
     description:
-      'Atrapa o infecta a un fugitivo en < 20 s tras usar Sonar o Rastreo Rápido.',
+      'Atrapa o infecta a un fugitivo en < 20 s tras usar Sonar o Rastreo Rápido 3 veces.',
     icon: '📡',
-    target: 1,
+    target: 3,
     getValue: (s) => s.techHunterCatches,
   },
   {
@@ -338,66 +359,103 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     category: 'tactics',
     title: 'Modo Bolsillo Puro',
     description:
-      'Gana una partida usando la Brújula táctil durante >= 70 % de la cacería.',
+      'Gana 2 partidas usando la Brújula táctil durante >= 80 % de la cacería.',
     icon: '🧭',
-    target: 1,
+    target: 2,
     getValue: (s) => s.pocketPureWins,
   },
   {
     id: 'bloodhound_5',
     category: 'tactics',
-    title: 'Sabueso',
+    title: 'Sabueso Implacable',
     description:
-      'Consigue 5 capturas o infecciones con Modo Rastro o Frío/Caliente activos.',
+      'Consigue 15 capturas o infecciones con Modo Rastro o Frío/Caliente activos.',
     icon: '👣',
-    target: 5,
+    target: 15,
     getValue: (s) => s.bloodhoundCatches,
   },
+  {
+    id: 'single_match_2500m',
+    category: 'tactics',
+    title: 'Corredor de Fondo',
+    description:
+      'Recorre al menos 2.500 metros (2,5 km) en una sola partida real.',
+    icon: '💨',
+    target: 1,
+    getValue: (s) => s.marathonMatchHits,
+  },
 
-  // Carrera Legendaria y Platino
+  // Carrera Legendaria, Actividad y Platino
   {
     id: 'infernal_streak_5',
     category: 'career',
-    title: 'Racha Infernal x5',
-    description: 'Gana 5 partidas seguidas sin perder ni ser eliminado.',
+    title: 'Racha Infernal x7',
+    description: 'Gana 7 partidas seguidas sin perder ni ser eliminado.',
     icon: '🔥',
-    target: 5,
+    target: 7,
     getValue: (s) => s.bestWinStreak,
   },
   {
     id: 'dual_legend_10',
     category: 'career',
-    title: 'Leyenda de Ambos Bandos',
-    description: 'Gana 10 partidas como Fugitivo y 10 como Buscador.',
+    title: 'Leyenda Dual x15',
+    description: 'Gana 15 partidas como Fugitivo y 15 como Buscador.',
     icon: '👑',
-    target: 20,
-    getValue: (s) => Math.min(10, s.hiderWins) + Math.min(10, s.seekerWins),
+    target: 30,
+    getValue: (s) => Math.min(15, s.hiderWins) + Math.min(15, s.seekerWins),
   },
   {
     id: 'ultramarathon_25k',
     category: 'career',
-    title: 'Ultramaratón Baliza',
-    description: 'Recorre 25.000 metros (25 km) acumulados en partidas.',
+    title: 'Ultramaratón 75 km',
+    description: 'Recorre 75.000 metros (75 km) acumulados en partidas reales.',
     icon: '🥾',
-    target: 25000,
+    target: 75000,
     getValue: (s) => Math.round(s.totalMeters),
   },
   {
     id: 'supreme_reaper_50',
     category: 'career',
-    title: 'Segador Supremo',
-    description: 'Acumula 50 capturas o infecciones totales.',
+    title: 'Segador Supremo x100',
+    description: 'Acumula 100 capturas o infecciones totales.',
     icon: '💀',
-    target: 50,
+    target: 100,
     getValue: (s) => s.totalCatches + s.totalInfections,
+  },
+  {
+    id: 'calorie_burst_200',
+    category: 'career',
+    title: 'Sesión Explosiva',
+    description: 'Quema al menos 200 kcal en una sola partida real.',
+    icon: '☄️',
+    target: 1,
+    getValue: (s) => s.calorieBurnMatchHits,
+  },
+  {
+    id: 'calories_3000',
+    category: 'career',
+    title: 'Horno Urbano',
+    description: 'Quema 3.000 kcal acumuladas jugando partidas reales.',
+    icon: '🌋',
+    target: 3000,
+    getValue: (s) => Math.round(s.totalCaloriesKcal),
+  },
+  {
+    id: 'steps_60k',
+    category: 'career',
+    title: '60.000 Pasos de Caza',
+    description: 'Acumula 60.000 pasos estimados corriendo y escondiéndote.',
+    icon: '👟',
+    target: 60000,
+    getValue: (s) => Math.round(s.totalSteps),
   },
   {
     id: 'platinum_master',
     category: 'career',
     title: '100 % Platino: Señor de la Baliza',
-    description: 'Desbloquea los otros 20 logros tryhard y consigue texto e icono 100 % personalizables.',
+    description: `Desbloquea los otros ${NON_PLATINUM_IDS.length} logros tryhard y consigue texto e icono 100 % personalizables.`,
     icon: '🏆',
-    target: 20,
+    target: NON_PLATINUM_IDS.length,
     getValue: (_s, unlockedAt) =>
       NON_PLATINUM_IDS.filter((id) => Boolean(unlockedAt[id])).length,
   },
@@ -419,7 +477,6 @@ function sanitizeUnlockedMap(
 
 function readStored(): StoredAchievementsData {
   try {
-    // Limpiar catálogo antiguo obsoleto si existía
     safeLocalRemove(LEGACY_STORAGE_KEY);
     const raw = safeLocalGet(ACHIEVEMENTS_STORAGE_KEY);
     if (!raw) {
@@ -449,7 +506,7 @@ function evaluateUnlocked(data: StoredAchievementsData): AchievementDef[] {
   const newlyUnlocked: AchievementDef[] = [];
   const nowIso = new Date().toISOString();
 
-  // Primero evaluar los 19 logros principales
+  // Primero evaluar todos los logros principales
   for (const def of ACHIEVEMENT_CATALOG) {
     if (def.id === 'platinum_master') continue;
     if (!data.unlockedAt[def.id] && def.getValue(data.stats, data.unlockedAt) >= def.target) {
@@ -458,7 +515,7 @@ function evaluateUnlocked(data: StoredAchievementsData): AchievementDef[] {
     }
   }
 
-  // Luego evaluar el Platino en base a los 19 restantes
+  // Luego evaluar el Platino en base a los logros principales completados
   const platinum = ACHIEVEMENT_CATALOG.find((d) => d.id === 'platinum_master');
   if (
     platinum &&
@@ -547,12 +604,31 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     data.stats.winStreak = 0;
   }
 
-  const meters = Math.max(0, Math.round(input.metersWalked));
+  const activity = computeMatchActivityStats({
+    metersWalked: input.metersWalked,
+    activeSec: input.activeSec ?? 0,
+  });
+  const meters = activity.meters;
   const catches = Math.max(0, input.catchesByMe);
   const infections = Math.max(0, input.infectionsByMe);
   const contracts = Math.max(0, input.contractsCompletedByMe);
 
   data.stats.totalMeters += meters;
+  data.stats.totalCaloriesKcal += activity.caloriesKcal;
+  data.stats.totalSteps += activity.estimatedSteps;
+  data.stats.totalActiveSec += activity.activeSec;
+  data.stats.bestMatchMeters = Math.max(data.stats.bestMatchMeters, meters);
+  data.stats.bestMatchCaloriesKcal = Math.max(
+    data.stats.bestMatchCaloriesKcal,
+    activity.caloriesKcal
+  );
+  if (meters >= 2500) {
+    data.stats.marathonMatchHits += 1;
+  }
+  if (activity.caloriesKcal >= 200) {
+    data.stats.calorieBurnMatchHits += 1;
+  }
+
   data.stats.totalCatches += catches;
   data.stats.totalInfections += infections;
   if (input.activatedBeaconByMe) {
@@ -560,13 +636,13 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
   }
   data.stats.contractsCompleted += contracts;
 
-  // Evaluar condiciones de logros tryhard de partida
+  // Evaluar condiciones de logros tryhard de partida (dificultad exigente)
   if (
     input.didWin &&
     !input.wasEliminated &&
     input.antiCampEliminate &&
     !input.hadAntiCampWarning &&
-    meters >= 1200
+    meters >= 1800
   ) {
     data.stats.noStopWins += 1;
   }
@@ -574,7 +650,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
   if (
     input.didWin &&
     input.fogEnabled &&
-    (input.fogRadiusM ?? 999) <= 50 &&
+    (input.fogRadiusM ?? 999) <= 45 &&
     !input.radarEnabled
   ) {
     data.stats.blackoutWins += 1;
@@ -584,9 +660,10 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.didWin &&
     input.myRole === 'hider' &&
     input.photoCompletedByMe &&
+    meters >= 600 &&
     input.nearestSeekerDistAtEndM !== undefined &&
     input.nearestSeekerDistAtEndM !== null &&
-    input.nearestSeekerDistAtEndM < 25
+    input.nearestSeekerDistAtEndM < 18
   ) {
     data.stats.photoCloseWins += 1;
   }
@@ -594,7 +671,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
   if (
     input.didWin &&
     input.reachedFinalZone &&
-    (input.stormOutsideTotalSec ?? 0) >= 10
+    (input.stormOutsideTotalSec ?? 0) >= 15
   ) {
     data.stats.stormEdgeWins += 1;
   }
@@ -604,7 +681,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.infectionModeEnabled &&
     input.isInitialSeeker &&
     input.initialSeekersCount === 1 &&
-    infections >= 3
+    infections >= 4
   ) {
     data.stats.patientZeroSoloWins += 1;
   }
@@ -614,7 +691,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.infectionModeEnabled &&
     input.myRole === 'hider' &&
     input.aliveHidersAtEnd === 1 &&
-    (input.totalSeekersAtEnd ?? 0) >= 3
+    (input.totalSeekersAtEnd ?? 0) >= 4
   ) {
     data.stats.lastHumanWins += 1;
   }
@@ -627,10 +704,10 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.activatedBeaconByMe &&
     ((input.timeRemainingAtEndSec !== undefined &&
       input.timeRemainingAtEndSec !== null &&
-      input.timeRemainingAtEndSec < 20) ||
+      input.timeRemainingAtEndSec < 15) ||
       (input.nearestSeekerDistAtEndM !== undefined &&
         input.nearestSeekerDistAtEndM !== null &&
-        input.nearestSeekerDistAtEndM < 30))
+        input.nearestSeekerDistAtEndM < 20))
   ) {
     data.stats.clutchBeacons += 1;
   }
@@ -646,7 +723,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.caughtLastHiderByMe &&
     input.timeRemainingAtEndSec !== undefined &&
     input.timeRemainingAtEndSec !== null &&
-    input.timeRemainingAtEndSec <= 30
+    input.timeRemainingAtEndSec <= 20
   ) {
     data.stats.panicLastCatches += 1;
   }
@@ -656,7 +733,8 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     input.myRole === 'hider' &&
     input.winReason === 'time_expired' &&
     (input.myAbilityUses ?? 0) === 0 &&
-    !input.activatedBeaconByMe
+    !input.activatedBeaconByMe &&
+    meters >= 800
   ) {
     data.stats.untouchableWins += 1;
   }
@@ -674,7 +752,7 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     data.stats.techHunterCatches += 1;
   }
 
-  if (input.didWin && (input.pocketCompassRatio ?? 0) >= 0.7) {
+  if (input.didWin && (input.pocketCompassRatio ?? 0) >= 0.8) {
     data.stats.pocketPureWins += 1;
   }
 

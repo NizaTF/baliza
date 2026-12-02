@@ -168,7 +168,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: `Únete a Baliza (${room.code})`,
+          title: `Únete a Baliza Hunt (${room.code})`,
           text: `Entra con el código ${room.code}`,
           url: shareUrl,
         });

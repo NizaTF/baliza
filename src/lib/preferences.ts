@@ -11,7 +11,7 @@ import {
 import { safeLocalGet, safeLocalSet } from './safeStorage';
 import { isSecretSandboxUnlocked } from './soloSandbox';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 export const APP_AUTHOR = 'NizaTF';
 export const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/nizatf';
 

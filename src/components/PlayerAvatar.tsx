@@ -217,6 +217,43 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
             }}
           />
         );
+      case 'avatar_ignicion':
+        return (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[4px] rounded-full baliza-spin"
+              style={{
+                background:
+                  'conic-gradient(from 0deg, #f97316, #ef4444, #facc15, rgba(249,115,22,0.12), #f97316)',
+                boxShadow: '0 0 12px rgba(249, 115, 22, 0.55)',
+                ['--baliza-spin-dur' as string]: '2.5s',
+              }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[1px] rounded-full border border-amber-300/80"
+            />
+          </>
+        );
+      case 'avatar_pasos':
+        return (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[3px] rounded-full border-2 border-lime-400 baliza-ping-wave"
+              style={{ ['--baliza-spin-dur' as string]: '1.8s' }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[3px] rounded-full border-2 border-dashed border-teal-400 baliza-spin"
+              style={{
+                boxShadow: '0 0 9px rgba(45, 212, 191, 0.45)',
+                ['--baliza-spin-dur' as string]: '5.4s',
+              }}
+            />
+          </>
+        );
       default:
         return null;
     }

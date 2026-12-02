@@ -775,6 +775,85 @@
   -webkit-text-fill-color: transparent;
 }
 
+/* 10c. Zancada Eléctrica — cobalto y cian aerodinámico */
+.baliza-name-stride {
+  display: inline-block;
+  max-width: 100%;
+  font-style: italic;
+  font-weight: 800;
+  letter-spacing: 0.025em;
+  transform: skewX(-5deg) translateZ(0);
+  will-change: background-position;
+  background: linear-gradient(
+    110deg,
+    #1d4ed8 0%,
+    #0284c7 35%,
+    #e0f2fe 50%,
+    #06b6d4 65%,
+    #1e40af 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 1px 4px rgba(14, 165, 233, 0.3));
+  animation: baliza-velocity-streak 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+:root[data-theme="dark"] .baliza-name-stride {
+  background: linear-gradient(
+    110deg,
+    #38bdf8 0%,
+    #22d3ee 35%,
+    #ffffff 50%,
+    #60a5fa 65%,
+    #0ea5e9 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* 10d. Pulso Térmico — magma volcánico de oro a rubí */
+.baliza-name-thermal {
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  will-change: background-position, filter;
+  transform: translateZ(0);
+  background: linear-gradient(
+    130deg,
+    #b91c1c 0%,
+    #ea580c 36%,
+    #fde047 50%,
+    #e11d48 64%,
+    #991b1b 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 6px rgba(234, 88, 12, 0.35));
+  animation: baliza-shimmer 2.4s linear infinite;
+}
+
+:root[data-theme="dark"] .baliza-name-thermal {
+  background: linear-gradient(
+    130deg,
+    #fb7185 0%,
+    #fb923c 36%,
+    #fef08a 50%,
+    #f97316 64%,
+    #ef4444 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
 /* 11. Estudio Platino (100% personalizable por el usuario; fallback prismático) */
 .baliza-name-platinum {
   display: inline-block;
