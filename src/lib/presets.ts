@@ -321,3 +321,28 @@ export function deleteCustomPreset(id: string): RulePreset[] {
   safeLocalSet(CUSTOM_PRESETS_KEY, JSON.stringify(next));
   return next;
 }
+
+export function replaceCustomPresets(presets: RulePreset[]): RulePreset[] {
+  const sanitized = presets
+    .filter(
+      (item): item is RulePreset =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        typeof item.name === 'string' &&
+        Boolean(item.rules && typeof item.rules === 'object')
+    )
+    .slice(0, 12)
+    .map((item) => ({
+      ...item,
+      builtIn: false,
+      rules: {
+        ...structuredClone(item.rules),
+        matchState: null,
+        lobbyCountdown: null,
+        roomLocked: false,
+        playerCosmetics: undefined,
+      },
+    }));
+  safeLocalSet(CUSTOM_PRESETS_KEY, JSON.stringify(sanitized));
+  return sanitized;
+}

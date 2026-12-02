@@ -11,11 +11,7 @@ import {
   Square,
   Target,
 } from 'lucide-react';
-import {
-  getMapTileSpec,
-  loadPreferences,
-  subscribePreferences,
-} from '../lib/preferences';
+import { attachResilientTileLayer } from '../lib/mapTiles';
 import {
   buildRecommendedZones,
   getRecommendedSettings,
@@ -185,16 +181,7 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
       zoomControl: true,
     });
 
-    const initialTile = getMapTileSpec(loadPreferences().mapStyle);
-    const tileLayer = L.tileLayer(initialTile.url, {
-      attribution: initialTile.attribution,
-      maxZoom: 19,
-    }).addTo(map);
-
-    const unsubscribePrefs = subscribePreferences((prefs) => {
-      const nextSpec = getMapTileSpec(prefs.mapStyle);
-      tileLayer.setUrl(nextSpec.url);
-    });
+    const tileController = attachResilientTileLayer(map);
 
     const stormRenderer = L.svg({ padding: 1.2 }).addTo(map);
     const stormGroup = L.layerGroup().addTo(map);
@@ -238,7 +225,7 @@ export const ZoneMapEditor: React.FC<ZoneMapEditorProps> = ({
     observer.observe(mapContainerRef.current);
 
     return () => {
-      unsubscribePrefs();
+      tileController.cleanup();
       observer.disconnect();
       map.off('moveend zoomend resize', redrawStorm);
       map.remove();

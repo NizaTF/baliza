@@ -260,6 +260,7 @@ export interface RoomRules {
   zonesConfig?: ZonesConfig;
   manualRoles?: Record<string, PlayerRole>;
   playerCosmetics?: Record<string, PlayerCosmetics>;
+  lobbyReadyMap?: Record<string, boolean>;
   lobbyCountdown?: {
     startedAt: string;
     durationSec: number;

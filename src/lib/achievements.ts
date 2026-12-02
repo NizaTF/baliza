@@ -555,6 +555,42 @@ export function resetAllAchievements(): void {
   notifyAchievementListeners();
 }
 
+export function exportAchievementsSnapshot(): StoredAchievementsData {
+  return readStored();
+}
+
+export function importAchievementsSnapshot(raw: unknown): void {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Datos de logros no válidos.');
+  }
+  const parsed = raw as Partial<StoredAchievementsData>;
+  const rawStats = (
+    parsed.stats && typeof parsed.stats === 'object' ? parsed.stats : {}
+  ) as Partial<PlayerStats>;
+  const sanitizedStats: PlayerStats = { ...DEFAULT_STATS };
+  (Object.keys(DEFAULT_STATS) as Array<keyof PlayerStats>).forEach((key) => {
+    if (key === 'recordedMatchKeys') {
+      sanitizedStats.recordedMatchKeys = Array.isArray(rawStats.recordedMatchKeys)
+        ? rawStats.recordedMatchKeys
+            .filter((k): k is string => typeof k === 'string')
+            .slice(-40)
+        : [];
+      return;
+    }
+    const candidate = rawStats[key];
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
+      sanitizedStats[key] = Math.round(candidate);
+    }
+  });
+  const nextData: StoredAchievementsData = {
+    stats: sanitizedStats,
+    unlockedAt: sanitizeUnlockedMap(parsed.unlockedAt),
+  };
+  evaluateUnlocked(nextData);
+  writeStored(nextData);
+  notifyAchievementListeners();
+}
+
 export function resetAchievementsForTests(): void {
   resetAllAchievements();
 }

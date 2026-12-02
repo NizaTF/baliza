@@ -3,10 +3,10 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Film, Footprints, Loader2, Pause, Play, RotateCcw } from 'lucide-react';
 import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
+import { attachResilientTileLayer } from '../lib/mapTiles';
 import {
   getMapTileSpec,
   loadPreferences,
-  subscribePreferences,
 } from '../lib/preferences';
 import { sanitizeHexColor } from '../lib/storage';
 import {
@@ -302,16 +302,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
       zoomControl: true,
     });
 
-    const initialTile = getMapTileSpec(loadPreferences().mapStyle);
-    const tileLayer = L.tileLayer(initialTile.url, {
-      attribution: initialTile.attribution,
-      maxZoom: 19,
-    }).addTo(map);
-
-    const unsubscribePrefs = subscribePreferences((prefs) => {
-      const nextSpec = getMapTileSpec(prefs.mapStyle);
-      tileLayer.setUrl(nextSpec.url);
-    });
+    const tileController = attachResilientTileLayer(map);
 
     const stormRenderer = L.svg({ padding: 1.2 }).addTo(map);
     const contextGroup = L.layerGroup().addTo(map);
@@ -343,7 +334,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
     observer.observe(containerRef.current);
 
     return () => {
-      unsubscribePrefs();
+      tileController.cleanup();
       observer.disconnect();
       map.off('moveend zoomend resize', redrawContext);
       map.remove();

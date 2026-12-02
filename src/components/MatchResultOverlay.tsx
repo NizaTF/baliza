@@ -9,6 +9,7 @@ import {
   MapPin,
   Radio,
   Route,
+  Share2,
   Shield,
   Trophy,
   Volume2,
@@ -22,12 +23,17 @@ import {
   formatActivityDuration,
 } from '../lib/activityStats';
 import { cosmeticKindLabel, getCosmeticsForAchievement } from '../lib/cosmetics';
+import { saveMatchToHistory } from '../lib/matchHistory';
 import { didPlayerWinMatch } from '../lib/matchOutcome';
 import {
   playMatchResultTheme,
   RetroPlaybackHandle,
   unlockRetroAudio,
 } from '../lib/retroAudio';
+import {
+  generateMatchShareCardBlob,
+  shareOrDownloadMatchCard,
+} from '../lib/shareCardCanvas';
 import {
   CaughtRecord,
   ExtractionBeacon,
@@ -213,6 +219,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   const [summaryTab, setSummaryTab] = useState<'scoreboard' | 'recap'>('scoreboard');
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [shareCardState, setShareCardState] = useState<'idle' | 'busy' | 'done'>('idle');
   const [unlockedAchievements, setUnlockedAchievements] = useState<AchievementDef[]>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const recordedOutcomeRef = useRef(false);
@@ -338,15 +345,40 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     if (newlyUnlocked.length > 0) {
       setUnlockedAchievements(newlyUnlocked);
     }
+    saveMatchToHistory({
+      matchKey: matchKey || `${players.length}-${Math.round(matchDurationSec)}`,
+      winner,
+      winReason,
+      didWin: didIWin,
+      myRole,
+      currentPlayerId,
+      infectionModeEnabled,
+      players,
+      roles,
+      caughtMap,
+      infectedMap,
+      initialSeekers: effectiveInitialSeekers,
+      extractionBeacon,
+      recapRoutes,
+      activeZones,
+      matchDurationSec,
+      matchStartedAt,
+      rouletteDurationMs,
+      playerCosmetics,
+      activeSec: myActiveSec,
+      isDebugMode,
+    });
   }, [
     currentPlayerId,
     matchKey,
+    winner,
     didIWin,
     myRole,
     winReason,
     caughtMap,
     infectedMap,
     recapRoutes,
+    activeZones,
     extractionBeacon,
     contractsCompletedBy,
     players,
@@ -354,6 +386,9 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     infectionModeEnabled,
     effectiveInitialSeekers,
     matchDurationSec,
+    matchStartedAt,
+    rouletteDurationMs,
+    playerCosmetics,
     myActiveSec,
     achievementContext,
     isDebugMode,
@@ -749,6 +784,45 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       await onEndMatch();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleShareCard = async () => {
+    if (shareCardState === 'busy') return;
+    setShareCardState('busy');
+    try {
+      const me = players.find((p) => p.id === currentPlayerId) ?? players[0];
+      const modeLabel = infectionModeEnabled
+        ? 'Infección'
+        : achievementContext?.radioModeEnabled
+        ? 'Radio'
+        : 'Clásico';
+      const blob = await generateMatchShareCardBlob({
+        didWin: didIWin,
+        playerName: me?.name || 'Jugador',
+        playerEmoji: me?.emoji || '🦊',
+        myRole,
+        modeLabel,
+        reasonText,
+        playedAtIso: matchStartedAt || undefined,
+        meters: myActivityStats.meters,
+        caloriesKcal: myActivityStats.caloriesKcal,
+        estimatedSteps: myActivityStats.estimatedSteps,
+        activeSec: myActivityStats.activeSec,
+        avgSpeedKmh: myActivityStats.avgSpeedKmh,
+        routePoints: currentPlayerId ? recapRoutes[currentPlayerId]?.points : [],
+        activeZones,
+        extractionBeacon,
+      });
+      await shareOrDownloadMatchCard(
+        blob,
+        `baliza-hunt-${didIWin ? 'victoria' : 'resumen'}.png`,
+        `${didIWin ? 'Victoria' : 'Partida'} en Baliza Hunt`
+      );
+      setShareCardState('done');
+      window.setTimeout(() => setShareCardState('idle'), 2400);
+    } catch {
+      setShareCardState('idle');
     }
   };
 
@@ -1277,7 +1351,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
           )}
 
           {/* Acciones */}
-          <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-3 sm:flex-row">
+          <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:flex-wrap">
             <button
               type="button"
               onClick={onDismiss}
@@ -1285,6 +1359,22 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             >
               <MapPin className="h-4 w-4" aria-hidden="true" />
               <span>Ver mapa</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleShareCard()}
+              disabled={shareCardState === 'busy'}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+            >
+              <Share2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <span>
+                {shareCardState === 'busy'
+                  ? 'Generando...'
+                  : shareCardState === 'done'
+                  ? 'Tarjeta lista ✓'
+                  : 'Compartir tarjeta'}
+              </span>
             </button>
 
             {isHost && (

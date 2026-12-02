@@ -1,3 +1,5 @@
+import { MAP_TILE_PROVIDERS } from './mapTiles';
+
 export interface LatLngBoundsBox {
   minLat: number;
   maxLat: number;
@@ -133,24 +135,27 @@ function buildTileCandidateUrls(
   x: number,
   y: number
 ): string[] {
-  const subs = ['a', 'b', 'c'];
-  const sub = subs[(x + y) % subs.length];
-  const primary = primaryTemplate
-    .replace('{s}', sub)
-    .replace('{z}', String(z))
-    .replace('{x}', String(x))
-    .replace('{y}', String(y));
+  const formatTemplate = (template: string, subs: string[]) => {
+    const sub = subs.length > 0 ? subs[(x + y) % subs.length] : 'a';
+    return template
+      .replace('{s}', sub)
+      .replace('{z}', String(z))
+      .replace('{x}', String(x))
+      .replace('{y}', String(y));
+  };
 
-  const cartoSub = ['a', 'b', 'c', 'd'][(x + y) % 4];
-  const cartoFallback = `https://${cartoSub}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`;
-  const osmFallback = `https://${sub}.tile.openstreetmap.org/${z}/${x}/${y}.png`;
-
-  return Array.from(new Set([primary, cartoFallback, osmFallback]));
+  const candidates = [formatTemplate(primaryTemplate, ['a', 'b', 'c'])];
+  MAP_TILE_PROVIDERS.forEach((p) => {
+    if (z <= p.maxNativeZoom) {
+      candidates.push(formatTemplate(p.url, p.subdomains));
+    }
+  });
+  return Array.from(new Set(candidates));
 }
 
 async function fetchTileAsUntaintedImage(
   urls: string[],
-  timeoutMs = 3000
+  timeoutMs = 3500
 ): Promise<HTMLImageElement | null> {
   for (const url of urls) {
     const controller = new AbortController();
@@ -158,7 +163,8 @@ async function fetchTileAsUntaintedImage(
     try {
       const res = await fetch(url, {
         mode: 'cors',
-        cache: 'reload',
+        cache: 'default',
+        referrerPolicy: 'no-referrer',
         signal: controller.signal,
       });
       if (!res.ok) continue;
@@ -187,40 +193,37 @@ async function fetchTileAsUntaintedImage(
 }
 
 /**
- * Pre-renderiza los tiles reales del mapa en un canvas estático untainted para usarlo
- * como fondo de cada fotograma al exportar el vídeo del recorrido.
+ * Dibuja directamente los tiles Mercator reales dentro del rectángulo indicado de un Canvas 2D
+ * manteniendo el lienzo libre de taint CORS (para exportar vídeo o tarjeta PNG).
  */
-export async function renderStaticBaseMapCanvas(params: {
-  size: number;
+export async function drawMercatorTilesOnContext(params: {
+  ctx: CanvasRenderingContext2D;
   viewport: MercatorViewport;
   tileUrlTemplate: string;
-}): Promise<{ canvas: HTMLCanvasElement; loadedTiles: number; totalTiles: number }> {
-  const { size, viewport, tileUrlTemplate } = params;
+  scrimColor?: string;
+  darkFallback?: boolean;
+}): Promise<{ loadedTiles: number; totalTiles: number }> {
+  const {
+    ctx,
+    viewport,
+    tileUrlTemplate,
+    scrimColor = 'rgba(15, 23, 42, 0.08)',
+    darkFallback = true,
+  } = params;
   const { rect, tiles } = viewport;
 
-  const baseCanvas = document.createElement('canvas');
-  baseCanvas.width = size;
-  baseCanvas.height = size;
-  const ctx = baseCanvas.getContext('2d');
-  if (!ctx) {
-    return { canvas: baseCanvas, loadedTiles: 0, totalTiles: tiles.length };
-  }
-
-  // Marco exterior oscuro
-  ctx.fillStyle = '#090F1A';
-  ctx.fillRect(0, 0, size, size);
-
-  // Fondo interior claro cartográfico por si algún tile tarda o falta
   ctx.save();
   ctx.beginPath();
   ctx.rect(rect.left, rect.top, rect.width, rect.height);
   ctx.clip();
 
-  ctx.fillStyle = '#E2E8F0';
+  ctx.fillStyle = darkFallback ? '#0F172A' : '#E2E8F0';
   ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
 
-  // Rejilla sutil base (visible solo si no carga algún tile)
-  ctx.strokeStyle = 'rgba(100, 116, 139, 0.2)';
+  // Rejilla sutil mientras cargan o por si algún tile falta
+  ctx.strokeStyle = darkFallback
+    ? 'rgba(148, 163, 184, 0.14)'
+    : 'rgba(100, 116, 139, 0.2)';
   ctx.lineWidth = 1;
   for (let gx = rect.left; gx <= rect.left + rect.width; gx += 48) {
     ctx.beginPath();
@@ -251,37 +254,53 @@ export async function renderStaticBaseMapCanvas(params: {
     loadedTiles += 1;
   });
 
-  // Velo muy sutil para que las rutas y zonas destaquen sobre calles claras sin perder detalle
-  if (loadedTiles > 0) {
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+  if (loadedTiles > 0 && scrimColor) {
+    ctx.fillStyle = scrimColor;
     ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
-  } else {
-    // Si está sin conexión o sin CORS, usar fondo táctico oscuro como respaldo limpio
-    ctx.fillStyle = '#090F1A';
-    ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-    for (let gx = rect.left; gx <= rect.left + rect.width; gx += 48) {
-      ctx.beginPath();
-      ctx.moveTo(gx, rect.top);
-      ctx.lineTo(gx, rect.top + rect.height);
-      ctx.stroke();
-    }
-    for (let gy = rect.top; gy <= rect.top + rect.height; gy += 48) {
-      ctx.beginPath();
-      ctx.moveTo(rect.left, gy);
-      ctx.lineTo(rect.left + rect.width, gy);
-      ctx.stroke();
-    }
   }
 
   ctx.restore();
+  return { loadedTiles, totalTiles: tiles.length };
+}
+
+/**
+ * Pre-renderiza los tiles reales del mapa en un canvas estático untainted para usarlo
+ * como fondo de cada fotograma al exportar el vídeo del recorrido.
+ */
+export async function renderStaticBaseMapCanvas(params: {
+  size: number;
+  viewport: MercatorViewport;
+  tileUrlTemplate: string;
+}): Promise<{ canvas: HTMLCanvasElement; loadedTiles: number; totalTiles: number }> {
+  const { size, viewport, tileUrlTemplate } = params;
+  const { rect, tiles } = viewport;
+
+  const baseCanvas = document.createElement('canvas');
+  baseCanvas.width = size;
+  baseCanvas.height = size;
+  const ctx = baseCanvas.getContext('2d');
+  if (!ctx) {
+    return { canvas: baseCanvas, loadedTiles: 0, totalTiles: tiles.length };
+  }
+
+  // Marco exterior oscuro
+  ctx.fillStyle = '#090F1A';
+  ctx.fillRect(0, 0, size, size);
+
+  const { loadedTiles, totalTiles } = await drawMercatorTilesOnContext({
+    ctx,
+    viewport,
+    tileUrlTemplate,
+    scrimColor: 'rgba(15, 23, 42, 0.08)',
+    darkFallback: true,
+  });
 
   // Borde limpio del marco del mapa
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(rect.left, rect.top, rect.width, rect.height);
 
-  return { canvas: baseCanvas, loadedTiles, totalTiles: tiles.length };
+  return { canvas: baseCanvas, loadedTiles, totalTiles };
 }
 
 /**
@@ -343,4 +362,3 @@ export function drawBaseMapSlice(
 
   ctx.restore();
 }
-

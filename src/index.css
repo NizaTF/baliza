@@ -45,12 +45,28 @@
   --app-subtle-strong: #e4d7c1;
   --app-hover: #f2e9d9;
   --app-hover-strong: #e7dcc8;
-  --app-border: #e2d5bf;
-  --app-border-strong: #d0c0a5;
+  --app-border: #dfd0b8;
+  --app-border-strong: #c8b699;
   --app-text: #1c1917;
   --app-text-secondary: #44403c;
   --app-muted: #78716c;
-  --app-muted-soft: #a8a29e;
+  --app-muted-soft: #9c948c;
+}
+
+:root[data-theme="sunlight"] {
+  --app-bg: #eef2f6;
+  --app-card: #ffffff;
+  --app-card-translucent: rgba(255, 255, 255, 0.98);
+  --app-subtle: #e2e8f0;
+  --app-subtle-strong: #cbd5e1;
+  --app-hover: #f1f5f9;
+  --app-hover-strong: #dbe3ed;
+  --app-border: #94a3b8;
+  --app-border-strong: #475569;
+  --app-text: #020617;
+  --app-text-secondary: #0f172a;
+  --app-muted: #334155;
+  --app-muted-soft: #475569;
 }
 
 :root[data-theme="dark"] {
@@ -63,11 +79,62 @@
   --app-hover-strong: #334155;
   --app-border: #263244;
   --app-border-strong: #3b4b63;
-  --app-text: #f1f5f9;
+  --app-text: #f8fafc;
+  --app-text-secondary: #e2e8f0;
+  --app-muted: #94a3b8;
+  --app-muted-soft: #7b8ca3;
+  color-scheme: dark;
+}
+
+:root[data-theme="midnight"] {
+  --app-bg: #02040a;
+  --app-card: #090e1a;
+  --app-card-translucent: rgba(9, 14, 26, 0.96);
+  --app-subtle: #111a2e;
+  --app-subtle-strong: #1e2b47;
+  --app-hover: #15213a;
+  --app-hover-strong: #223254;
+  --app-border: #1e293b;
+  --app-border-strong: #334155;
+  --app-text: #f8fafc;
   --app-text-secondary: #cbd5e1;
   --app-muted: #94a3b8;
   --app-muted-soft: #64748b;
   color-scheme: dark;
+}
+
+:root[data-ui-scale="large"] {
+  font-size: 18px;
+}
+
+:root[data-ui-scale="large"] main button,
+:root[data-ui-scale="large"] main select,
+:root[data-ui-scale="large"] main input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+:root[data-ui-scale="large"] [role="dialog"] button {
+  min-height: 46px;
+}
+
+.baliza-heading-map {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 136vmax;
+  height: 136vmax;
+  transform-origin: center center;
+  transition: transform 140ms linear;
+  will-change: transform;
+}
+
+.baliza-heading-map .baliza-other-player-marker > div,
+.baliza-heading-map .baliza-decoy-marker > div,
+.baliza-heading-map .baliza-extraction-marker > div,
+.baliza-heading-map .baliza-radar-blip > div {
+  transform: translate(-50%, -50%) rotate(var(--baliza-marker-rot, 0deg)) !important;
+}
+
+.baliza-heading-map .baliza-self-marker,
+.baliza-heading-map .baliza-self-skull-marker {
+  transform: rotate(var(--baliza-marker-rot, 0deg));
 }
 
 @layer base {
@@ -102,252 +169,233 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-/* Adaptación completa de temas Crema y Oscuro en todas las pantallas */
-:root[data-theme="warm"] .bg-\[\#F8FAFC\],
-:root[data-theme="dark"] .bg-\[\#F8FAFC\] {
+:root[data-theme="sunlight"] .clean-card {
+  border-width: 1.5px;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.08);
+}
+
+:root[data-theme="midnight"] .clean-card {
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.08), 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+/* Adaptación completa de temas en todas las pantallas */
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .bg-\[\#F8FAFC\] {
   background-color: var(--app-bg) !important;
 }
 
-:root[data-theme="warm"] .bg-white:not(.text-black),
-:root[data-theme="warm"] .bg-white\/95,
-:root[data-theme="warm"] .bg-white\/90,
-:root[data-theme="warm"] .bg-white\/85,
-:root[data-theme="dark"] .bg-white:not(.text-black),
-:root[data-theme="dark"] .bg-white\/95,
-:root[data-theme="dark"] .bg-white\/90,
-:root[data-theme="dark"] .bg-white\/85 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-white:not(.text-black):not(.qr-paper), .bg-white\/95, .bg-white\/90, .bg-white\/85) {
   background-color: var(--app-card) !important;
 }
 
-:root[data-theme="warm"] .bg-white\/95,
-:root[data-theme="dark"] .bg-white\/95 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .bg-white\/95 {
   background-color: var(--app-card-translucent) !important;
 }
 
-:root[data-theme="warm"] .bg-slate-50,
-:root[data-theme="warm"] .bg-slate-50\/80,
-:root[data-theme="warm"] .bg-slate-50\/70,
-:root[data-theme="warm"] .bg-slate-50\/60,
-:root[data-theme="warm"] .bg-slate-100,
-:root[data-theme="warm"] .bg-slate-100\/90,
-:root[data-theme="warm"] .bg-slate-100\/80,
-:root[data-theme="dark"] .bg-slate-50,
-:root[data-theme="dark"] .bg-slate-50\/80,
-:root[data-theme="dark"] .bg-slate-50\/70,
-:root[data-theme="dark"] .bg-slate-50\/60,
-:root[data-theme="dark"] .bg-slate-100,
-:root[data-theme="dark"] .bg-slate-100\/90,
-:root[data-theme="dark"] .bg-slate-100\/80 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-slate-50, .bg-slate-50\/90, .bg-slate-50\/80, .bg-slate-50\/70, .bg-slate-50\/60, .bg-slate-100, .bg-slate-100\/90, .bg-slate-100\/80) {
   background-color: var(--app-subtle) !important;
 }
 
-:root[data-theme="dark"] [role="tablist"] {
-  background-color: #0b1120 !important;
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) [role="tablist"] {
+  background-color: var(--app-bg) !important;
   border-color: var(--app-border) !important;
 }
 
-:root[data-theme="dark"] [role="tablist"] [role="tab"][aria-selected="true"] {
-  background-color: #1e293b !important;
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) [role="tablist"] [role="tab"][aria-selected="true"] {
+  background-color: var(--app-subtle) !important;
   color: #f8fafc !important;
-  box-shadow: inset 0 0 0 1px #334155 !important;
+  box-shadow: inset 0 0 0 1px var(--app-border-strong) !important;
 }
 
-:root[data-theme="dark"] [role="tablist"] [role="tab"][aria-selected="false"] {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) [role="tablist"] [role="tab"][aria-selected="false"] {
   background-color: transparent !important;
-  color: #94a3b8 !important;
+  color: var(--app-muted) !important;
 }
 
-:root[data-theme="dark"] [role="tablist"] [role="tab"][aria-selected="false"]:hover {
-  color: #f1f5f9 !important;
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) [role="tablist"] [role="tab"][aria-selected="false"]:hover {
+  color: var(--app-text) !important;
 }
 
-:root[data-theme="warm"] [role="tablist"] [role="tab"][aria-selected="true"] {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"]) [role="tablist"] [role="tab"][aria-selected="true"] {
   background-color: var(--app-card) !important;
   color: var(--app-text) !important;
 }
 
-:root[data-theme="warm"] .bg-slate-200,
-:root[data-theme="warm"] .bg-slate-300,
-:root[data-theme="dark"] .bg-slate-200,
-:root[data-theme="dark"] .bg-slate-300 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-slate-200, .bg-slate-300) {
   background-color: var(--app-subtle-strong) !important;
 }
 
-:root[data-theme="warm"] .border-slate-100,
-:root[data-theme="warm"] .border-slate-200,
-:root[data-theme="warm"] .border-slate-200\/70,
-:root[data-theme="warm"] .divide-slate-100 > :not(:last-child),
-:root[data-theme="dark"] .border-slate-100,
-:root[data-theme="dark"] .border-slate-200,
-:root[data-theme="dark"] .border-slate-200\/70,
-:root[data-theme="dark"] .divide-slate-100 > :not(:last-child) {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.border-slate-100, .border-slate-200, .border-slate-200\/80, .border-slate-200\/70) {
   border-color: var(--app-border) !important;
 }
 
-:root[data-theme="warm"] .border-slate-300,
-:root[data-theme="dark"] .border-slate-300 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .divide-slate-100 > :not(:last-child),
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .divide-slate-200 > :not(:last-child),
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .divide-slate-200\/80 > :not(:last-child) {
+  border-color: var(--app-border) !important;
+}
+
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .border-slate-300 {
   border-color: var(--app-border-strong) !important;
 }
 
-:root[data-theme="warm"] .text-slate-900,
-:root[data-theme="warm"] .text-slate-800,
-:root[data-theme="dark"] .text-slate-900,
-:root[data-theme="dark"] .text-slate-800 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-slate-900, .text-slate-800) {
   color: var(--app-text) !important;
 }
 
-:root[data-theme="warm"] .text-slate-700,
-:root[data-theme="dark"] .text-slate-700 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .text-slate-700 {
   color: var(--app-text-secondary) !important;
 }
 
-:root[data-theme="warm"] .text-slate-600,
-:root[data-theme="warm"] .text-slate-500,
-:root[data-theme="dark"] .text-slate-600,
-:root[data-theme="dark"] .text-slate-500 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-slate-600, .text-slate-500) {
   color: var(--app-muted) !important;
 }
 
-:root[data-theme="warm"] .text-slate-400,
-:root[data-theme="dark"] .text-slate-400 {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .text-slate-400 {
   color: var(--app-muted-soft) !important;
 }
 
-:root[data-theme="warm"] .hover\:bg-slate-50:hover,
-:root[data-theme="warm"] .hover\:bg-white:hover,
-:root[data-theme="dark"] .hover\:bg-slate-50:hover,
-:root[data-theme="dark"] .hover\:bg-white:hover {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.hover\:bg-slate-50:hover, .hover\:bg-white:hover) {
   background-color: var(--app-hover) !important;
 }
 
-:root[data-theme="warm"] .hover\:bg-slate-100:hover,
-:root[data-theme="warm"] .hover\:bg-slate-200:hover,
-:root[data-theme="dark"] .hover\:bg-slate-100:hover,
-:root[data-theme="dark"] .hover\:bg-slate-200:hover {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.hover\:bg-slate-100:hover, .hover\:bg-slate-200:hover) {
   background-color: var(--app-hover-strong) !important;
 }
 
-:root[data-theme="warm"] .hover\:text-slate-900:hover,
-:root[data-theme="warm"] .hover\:text-slate-800:hover,
-:root[data-theme="warm"] .hover\:text-slate-700:hover,
-:root[data-theme="dark"] .hover\:text-slate-900:hover,
-:root[data-theme="dark"] .hover\:text-slate-800:hover,
-:root[data-theme="dark"] .hover\:text-slate-700:hover {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) :is(.hover\:text-slate-900:hover, .hover\:text-slate-800:hover, .hover\:text-slate-700:hover) {
   color: var(--app-text) !important;
 }
 
-/* Ajustes específicos de contraste en tema Oscuro */
-:root[data-theme="dark"] .bg-slate-900 {
-  background-color: #334155 !important;
+/* Alto contraste exterior para modo Sol */
+:root[data-theme="sunlight"] .bg-emerald-600 {
+  background-color: #047857 !important;
 }
 
-:root[data-theme="dark"] .hover\:bg-slate-800:hover {
-  background-color: #475569 !important;
+:root[data-theme="sunlight"] .hover\:bg-emerald-700:hover {
+  background-color: #065f46 !important;
 }
 
-:root[data-theme="dark"] .disabled\:bg-slate-200:disabled {
-  background-color: #1e293b !important;
-  color: #64748b !important;
+:root[data-theme="sunlight"] .text-emerald-700,
+:root[data-theme="sunlight"] .text-emerald-600 {
+  color: #065f46 !important;
 }
 
-:root[data-theme="dark"] .bg-emerald-50,
-:root[data-theme="dark"] .bg-emerald-50\/40 {
+/* Ajustes específicos de contraste en temas Oscuro y Táctico OLED */
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .bg-slate-900 {
+  background-color: #253449 !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .hover\:bg-slate-800:hover {
+  background-color: #334763 !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .disabled\:bg-slate-200:disabled {
+  background-color: var(--app-subtle) !important;
+  color: var(--app-muted-soft) !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-emerald-50, .bg-emerald-50\/40, .bg-emerald-50\/70) {
   background-color: rgba(16, 185, 129, 0.14) !important;
 }
 
-:root[data-theme="dark"] .border-emerald-200 {
-  border-color: rgba(16, 185, 129, 0.35) !important;
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.38) !important;
 }
 
-:root[data-theme="dark"] .text-emerald-700,
-:root[data-theme="dark"] .text-emerald-800,
-:root[data-theme="dark"] .text-emerald-900 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-emerald-700, .text-emerald-800, .text-emerald-900) {
   color: #6ee7b7 !important;
 }
 
-:root[data-theme="dark"] .bg-amber-50 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-sky-50, .bg-sky-50\/70) {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .border-sky-200 {
+  border-color: rgba(56, 189, 248, 0.35) !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-sky-700, .text-sky-800, .text-sky-900) {
+  color: #7dd3fc !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-amber-50, .bg-amber-50\/50, .bg-amber-50\/80) {
   background-color: rgba(245, 158, 11, 0.14) !important;
 }
 
-:root[data-theme="dark"] .hover\:bg-amber-100:hover {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .hover\:bg-amber-100:hover {
   background-color: rgba(245, 158, 11, 0.24) !important;
 }
 
-:root[data-theme="dark"] .border-amber-200,
-:root[data-theme="dark"] .border-amber-300 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.border-amber-200, .border-amber-200\/80, .border-amber-300) {
   border-color: rgba(245, 158, 11, 0.38) !important;
 }
 
-:root[data-theme="dark"] .text-amber-700,
-:root[data-theme="dark"] .text-amber-800,
-:root[data-theme="dark"] .text-amber-900,
-:root[data-theme="dark"] .text-amber-950 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) {
   color: #fcd34d !important;
 }
 
-:root[data-theme="dark"] .bg-rose-50,
-:root[data-theme="dark"] .hover\:bg-rose-50:hover {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-rose-50, .bg-rose-50\/70, .hover\:bg-rose-50:hover) {
   background-color: rgba(244, 63, 94, 0.14) !important;
 }
 
-:root[data-theme="dark"] .hover\:bg-rose-100:hover {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .hover\:bg-rose-100:hover {
   background-color: rgba(244, 63, 94, 0.24) !important;
 }
 
-:root[data-theme="dark"] .border-rose-200 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .border-rose-200 {
   border-color: rgba(244, 63, 94, 0.35) !important;
 }
 
-:root[data-theme="dark"] .text-rose-600,
-:root[data-theme="dark"] .text-rose-700,
-:root[data-theme="dark"] .text-rose-800,
-:root[data-theme="dark"] .text-rose-900 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900) {
   color: #fda4af !important;
 }
 
-:root[data-theme="dark"] .bg-violet-50,
-:root[data-theme="dark"] .bg-violet-50\/60,
-:root[data-theme="dark"] .bg-violet-100 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.bg-violet-50, .bg-violet-50\/60, .bg-violet-50\/70, .bg-violet-50\/80, .bg-violet-100) {
   background-color: rgba(139, 92, 246, 0.16) !important;
 }
 
-:root[data-theme="dark"] .text-violet-600,
-:root[data-theme="dark"] .text-violet-700,
-:root[data-theme="dark"] .text-violet-800,
-:root[data-theme="dark"] .text-violet-900 {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .border-violet-200 {
+  border-color: rgba(139, 92, 246, 0.38) !important;
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) :is(.text-violet-600, .text-violet-700, .text-violet-800, .text-violet-900) {
   color: #c4b5fd !important;
 }
 
-:root[data-theme="warm"] input:not([type="range"]):not([type="color"]),
-:root[data-theme="warm"] select,
-:root[data-theme="warm"] textarea,
-:root[data-theme="dark"] input:not([type="range"]):not([type="color"]),
-:root[data-theme="dark"] select,
-:root[data-theme="dark"] textarea {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) input:not([type="range"]):not([type="color"]),
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) select,
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) textarea {
   background-color: var(--app-subtle);
   color: var(--app-text);
   border-color: var(--app-border-strong);
 }
 
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) select option {
+  background-color: var(--app-card);
+  color: var(--app-text);
+}
+
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) ::placeholder {
+  color: var(--app-muted-soft);
+}
+
 /* Controles de mapa Leaflet adaptados al tema activo */
-:root[data-theme="warm"] .leaflet-bar a,
-:root[data-theme="dark"] .leaflet-bar a {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .leaflet-bar a {
   background-color: var(--app-card) !important;
   color: var(--app-text) !important;
   border-color: var(--app-border) !important;
 }
 
-:root[data-theme="warm"] .leaflet-bar a:hover,
-:root[data-theme="dark"] .leaflet-bar a:hover {
+:is(:root[data-theme="warm"], :root[data-theme="sunlight"], :root[data-theme="dark"], :root[data-theme="midnight"]) .leaflet-bar a:hover {
   background-color: var(--app-subtle) !important;
 }
 
-:root[data-theme="dark"] .leaflet-control-attribution {
-  background-color: rgba(17, 24, 39, 0.85) !important;
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .leaflet-control-attribution {
+  background-color: rgba(9, 14, 26, 0.88) !important;
   color: #94a3b8 !important;
 }
 
-:root[data-theme="dark"] .leaflet-control-attribution a {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .leaflet-control-attribution a {
   color: #cbd5e1 !important;
 }
 
@@ -557,7 +605,7 @@
   animation: baliza-eclipse-corona 3s ease-in-out infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-eclipse {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-eclipse {
   color: #e0e7ff;
 }
 
@@ -583,7 +631,7 @@
   animation: baliza-flash-sweep 3.2s ease-in-out infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-flash {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-flash {
   background: linear-gradient(
     105deg,
     #f59e0b 0%,
@@ -610,7 +658,7 @@
   animation: baliza-bio-pulse 1.9s ease-in-out infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-biohazard {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-biohazard {
   color: #a3e635;
 }
 
@@ -640,7 +688,7 @@
   animation: baliza-glitch-jitter 2.6s steps(1, end) infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-chaos {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-chaos {
   color: #fb7185;
 }
 
@@ -679,7 +727,7 @@
   animation: baliza-ghost-drift 3.4s ease-in-out infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-ghost {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-ghost {
   color: #c4b5fd;
 }
 
@@ -721,7 +769,7 @@
   animation: baliza-shimmer 3.6s linear infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-reaper {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-reaper {
   background: linear-gradient(
     135deg,
     #94a3b8 0%,
@@ -760,7 +808,7 @@
   animation: baliza-shimmer 2.6s linear infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-radio {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-radio {
   background: linear-gradient(
     115deg,
     #34d399 0%,
@@ -800,7 +848,7 @@
   animation: baliza-velocity-streak 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-stride {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-stride {
   background: linear-gradient(
     110deg,
     #38bdf8 0%,
@@ -839,7 +887,7 @@
   animation: baliza-shimmer 2.4s linear infinite;
 }
 
-:root[data-theme="dark"] .baliza-name-thermal {
+:is(:root[data-theme="dark"], :root[data-theme="midnight"]) .baliza-name-thermal {
   background: linear-gradient(
     130deg,
     #fb7185 0%,

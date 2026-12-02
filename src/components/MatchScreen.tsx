@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import {
   AlertTriangle,
   ArrowUp,
+  BatteryLow,
   Bell,
   Camera,
   CheckCircle2,
@@ -125,11 +126,15 @@ import {
   VoiceChannelId,
 } from '../types/game';
 import {
+  attachResilientTileLayer,
+  ResilientTileLayerController,
+} from '../lib/mapTiles';
+import {
   APP_AUTHOR,
   APP_VERSION,
   getEquippedCosmetics,
-  getMapTileSpec,
   loadPreferences,
+  savePreferences,
   subscribePreferences,
   triggerHaptic,
 } from '../lib/preferences';
@@ -153,6 +158,7 @@ import {
 } from '../lib/gpsFilter';
 import { safeSessionGet, safeSessionSet } from '../lib/safeStorage';
 import {
+  BOT_WALK_SPEED_MPS,
   BotMotionVector,
   findBotAutoCapture,
   isBotPlayerId,
@@ -163,6 +169,11 @@ import {
   stepBotVectors,
   subscribeSecretSandbox,
 } from '../lib/soloSandbox';
+import {
+  fetchStreetGraphForZone,
+  snapToStreet,
+  StreetGraph,
+} from '../lib/botStreetGraph';
 import {
   canSpectatorPerformAction,
   shouldDecoyBeVisibleOnMap,
@@ -451,6 +462,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const [notifPerm, setNotifPerm] = useState(() =>
     getNotificationPermissionStatus()
   );
+  const [appPrefs, setAppPrefs] = useState(() => loadPreferences());
+  const [lowBatteryBannerDismissed, setLowBatteryBannerDismissed] = useState(false);
   const [myEquippedCosmetics, setMyEquippedCosmetics] = useState(() =>
     getEquippedCosmetics()
   );
@@ -689,7 +702,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   };
 
   useEffect(() => {
-    const unsubPrefs = subscribePreferences(() => {
+    const unsubPrefs = subscribePreferences((nextPrefs) => {
+      setAppPrefs(nextPrefs);
       setMyEquippedCosmetics(getEquippedCosmetics());
     });
     const unsubSandbox = subscribeSecretSandbox(() => {
@@ -719,6 +733,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileControllerRef = useRef<ResilientTileLayerController | null>(null);
   const stormLayerRef = useRef<L.LayerGroup | null>(null);
   const stormRendererRef = useRef<L.SVG | null>(null);
   const stormMaskRef = useRef<L.Polygon | null>(null);
@@ -797,6 +812,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const shownEliminationKeysRef = useRef<Set<string>>(new Set());
   const shownInfectionKeysRef = useRef<Set<string>>(new Set());
   const botVectorsRef = useRef<Record<string, BotMotionVector>>({});
+  const botStreetGraphRef = useRef<StreetGraph | null>(null);
   const botStartAtMsRef = useRef<number>(Date.now());
   const lastNearAnchorAtRef = useRef<number>(0);
   const lastBotCaptureAtRef = useRef<number>(0);
@@ -806,6 +822,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const activeCloaksRef = useRef(match?.activeCloaks || {});
   const activeDecoysRef = useRef(match?.activeDecoys || []);
   const extractionBeaconRef = useRef(extractionBeacon);
+  const isBeaconUnlockedRef = useRef(false);
   const isHuntPhaseRef = useRef(false);
   const matchWinnerRef = useRef(matchWinner);
   const otherLocationsRef = useRef(otherLocations);
@@ -1753,6 +1770,128 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       beaconDistanceMeters !== null &&
       beaconDistanceMeters <= extractionBeacon.radiusM + GPS_STORM_TOLERANCE_M
   );
+
+  // Avisos breves por voz para jugar sin mirar la pantalla
+  const voiceAlertsEnabledRef = useRef(appPrefs.voiceAlertsEnabled);
+  voiceAlertsEnabledRef.current = appPrefs.voiceAlertsEnabled;
+  const voiceActiveSpeechRef = useRef(false);
+  voiceActiveSpeechRef.current = Boolean(
+    voiceSnapshot.localSpeaking || voiceSnapshot.pttActive || voiceSnapshot.activeSpeech
+  );
+  const lastVoiceAlertAtRef = useRef(0);
+  const lastNearbyVoiceAlertAtRef = useRef(0);
+  const prevVoiceHuntPhaseRef = useRef(false);
+  const prevVoiceZoneStageRef = useRef<string | null>(null);
+  const prevVoiceInStormRef = useRef(false);
+  const prevVoiceBeaconRef = useRef(false);
+
+  const speakMatchVoiceAlert = (text: string, minCooldownMs = 4500) => {
+    if (!voiceAlertsEnabledRef.current || voiceActiveSpeechRef.current) return;
+    const now = Date.now();
+    if (now - lastVoiceAlertAtRef.current < minCooldownMs) return;
+    lastVoiceAlertAtRef.current = now;
+    speakPocketCue(text);
+  };
+
+  useEffect(() => {
+    if (!hasMatchStarted || matchWinner || myCaughtRecord) {
+      prevVoiceHuntPhaseRef.current = false;
+      prevVoiceZoneStageRef.current = null;
+      prevVoiceInStormRef.current = false;
+      prevVoiceBeaconRef.current = false;
+      return;
+    }
+
+    if (isHuntPhase && !prevVoiceHuntPhaseRef.current) {
+      prevVoiceHuntPhaseRef.current = true;
+      speakMatchVoiceAlert(
+        myRole === 'seeker'
+          ? 'Empieza la caza, sal a buscar'
+          : 'Los buscadores acaban de salir',
+        2500
+      );
+    }
+
+    if (isHuntPhase) {
+      if (snapshot.stage === 'shrinking' && prevVoiceZoneStageRef.current !== 'shrinking') {
+        speakMatchVoiceAlert('La zona se está cerrando', 5000);
+      }
+      prevVoiceZoneStageRef.current = snapshot.stage;
+
+      if (isInStorm && !prevVoiceInStormRef.current) {
+        speakMatchVoiceAlert('Cuidado, estás fuera de zona', 3500);
+      }
+      prevVoiceInStormRef.current = isInStorm;
+
+      if (isBeaconUnlocked && !prevVoiceBeaconRef.current) {
+        speakMatchVoiceAlert(
+          myRole === 'hider'
+            ? 'Baliza de extracción activa'
+            : 'Baliza activa, vigílala',
+          3500
+        );
+      }
+      prevVoiceBeaconRef.current = isBeaconUnlocked;
+    }
+  }, [
+    hasMatchStarted,
+    matchWinner,
+    myCaughtRecord,
+    isHuntPhase,
+    myRole,
+    snapshot.stage,
+    isInStorm,
+    isBeaconUnlocked,
+  ]);
+
+  useEffect(() => {
+    if (
+      !appPrefs.voiceAlertsEnabled ||
+      !isHuntPhase ||
+      matchWinner ||
+      myCaughtRecord ||
+      isSpectator ||
+      !myPos
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastNearbyVoiceAlertAtRef.current < 22000) return;
+
+    let minOpponentDist = Infinity;
+    players.forEach((p) => {
+      if (p.id === currentPlayerId || caughtMap[p.id]) return;
+      const otherRole = match?.roles?.[p.id] ?? 'hider';
+      if (otherRole === myRole) return;
+      const loc = otherLocations[p.id];
+      if (!loc || now - loc.updatedAt > 20000) return;
+      const d = distanceMeters(myPos.lat, myPos.lng, loc.lat, loc.lng);
+      if (d < minOpponentDist) minOpponentDist = d;
+    });
+
+    if (minOpponentDist <= 25) {
+      lastNearbyVoiceAlertAtRef.current = now;
+      speakMatchVoiceAlert(
+        myRole === 'seeker'
+          ? `Fugitivo muy cerca, a ${Math.max(2, Math.round(minOpponentDist))} metros`
+          : 'Buscador muy cerca',
+        3000
+      );
+    }
+  }, [
+    appPrefs.voiceAlertsEnabled,
+    isHuntPhase,
+    matchWinner,
+    myCaughtRecord,
+    isSpectator,
+    myPos,
+    players,
+    currentPlayerId,
+    caughtMap,
+    match?.roles,
+    myRole,
+    otherLocations,
+  ]);
 
   useEffect(() => {
     if (isCapturingBeacon) {
@@ -3035,6 +3174,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   };
 
   const updateZoneEdgeIndicator = () => {
+    if (loadPreferences().mapOrientation === 'heading') {
+      setZoneEdgeIndicator(null);
+      return;
+    }
     const map = mapRef.current;
     if (!map) return;
     const snap = snapshotRef.current;
@@ -3079,6 +3222,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     snapshot.currentLng,
     snapshot.currentRadius,
     activeTab,
+    appPrefs.mapOrientation,
   ]);
 
   // Inicializar mapa Leaflet con vista panorámica
@@ -3097,16 +3241,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       zoomControl: false,
     });
 
-    const initialTile = getMapTileSpec(loadPreferences().mapStyle);
-    const tileLayer = L.tileLayer(initialTile.url, {
-      attribution: initialTile.attribution,
-      maxZoom: 19,
-    }).addTo(map);
-
-    const unsubscribePrefs = subscribePreferences((prefs) => {
-      const nextSpec = getMapTileSpec(prefs.mapStyle);
-      tileLayer.setUrl(nextSpec.url);
-    });
+    tileControllerRef.current = attachResilientTileLayer(map);
 
     const stormRenderer = L.svg({ padding: 1.2 }).addTo(map);
     const trailGroup = L.layerGroup().addTo(map);
@@ -3187,7 +3322,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     observer.observe(mapContainerRef.current);
 
     return () => {
-      unsubscribePrefs();
+      tileControllerRef.current?.cleanup();
+      tileControllerRef.current = null;
       observer.disconnect();
       map.off('move zoom moveend zoomend resize', handleMapViewportSync);
       map.remove();
@@ -3212,6 +3348,22 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       selfLayerRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'map') return;
+    const syncTilesAndViewport = () => {
+      mapRef.current?.invalidateSize({ animate: false, pan: false });
+      tileControllerRef.current?.forceRefresh();
+      updateZoneEdgeIndicator();
+    };
+    syncTilesAndViewport();
+    const t100 = window.setTimeout(syncTilesAndViewport, 100);
+    const t320 = window.setTimeout(syncTilesAndViewport, 320);
+    return () => {
+      window.clearTimeout(t100);
+      window.clearTimeout(t320);
+    };
+  }, [activeTab, appPrefs.mapOrientation]);
 
   // Interpolación continua de la tormenta y línea guía a 60 FPS
   useEffect(() => {
@@ -4333,6 +4485,79 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   );
 
   isHuntPhaseRef.current = isHuntPhase;
+  isBeaconUnlockedRef.current = isBeaconUnlocked;
+
+  const streetGraphAnchorLat = activeZones[0]?.lat ?? VALENCIA_CENTER.lat;
+  const streetGraphAnchorLng = activeZones[0]?.lng ?? VALENCIA_CENTER.lng;
+  const streetGraphAnchorRadius = activeZones[0]?.radius ?? 600;
+  const hasSandboxBots = sandboxUnlocked && botPlayerIds.length > 0;
+
+  useEffect(() => {
+    if (!hasSandboxBots) return;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    let attempt = 0;
+
+    const loadGraph = () => {
+      if (cancelled || botStreetGraphRef.current) return;
+      void fetchStreetGraphForZone(
+        streetGraphAnchorLat,
+        streetGraphAnchorLng,
+        streetGraphAnchorRadius
+      ).then((graph) => {
+        if (cancelled) return;
+        if (graph) {
+          botStreetGraphRef.current = graph;
+          // Alinear inmediatamente los bots existentes sobre la calle más cercana
+          const snappedVectors: Record<string, BotMotionVector> = {};
+          Object.entries(botVectorsRef.current).forEach(([id, vec]) => {
+            const snapped = snapToStreet(graph, vec.lat, vec.lng);
+            snappedVectors[id] = snapped
+              ? {
+                  ...vec,
+                  lat: snapped.lat,
+                  lng: snapped.lng,
+                  routeNodeIds: [],
+                  routeTargetId: undefined,
+                  recentNodeIds: [snapped.nearestNodeId],
+                  replanAtMs: 0,
+                }
+              : vec;
+          });
+          botVectorsRef.current = snappedVectors;
+          return;
+        }
+        attempt++;
+        if (attempt < 6) {
+          const delayMs = Math.min(14000, 3500 * attempt);
+          retryTimer = window.setTimeout(loadGraph, delayMs);
+        }
+      });
+    };
+
+    const handleOnlineRetry = () => {
+      if (!botStreetGraphRef.current) {
+        attempt = 0;
+        loadGraph();
+      }
+    };
+
+    loadGraph();
+    window.addEventListener('online', handleOnlineRetry);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      window.removeEventListener('online', handleOnlineRetry);
+    };
+  }, [
+    hasSandboxBots,
+    streetGraphAnchorLat,
+    streetGraphAnchorLng,
+    streetGraphAnchorRadius,
+  ]);
 
   useEffect(() => {
     if (!sandboxUnlocked || botPlayerIds.length === 0) return;
@@ -4378,6 +4603,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
               }
             : null,
           extractionBeacon: extractionBeaconRef.current,
+          beaconUnlocked: isBeaconUnlockedRef.current,
+          streetGraph: botStreetGraphRef.current,
+          requireStreetGraph: true,
           isHuntPhase: isHuntPhaseRef.current,
           nowMs: syncedNow,
         }
@@ -4665,7 +4893,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       { lat: snapshot.currentLat, lng: snapshot.currentLng },
       snapshot.currentRadius,
       1.0,
-      true
+      true,
+      {
+        roles: rolesRef.current,
+        caughtMap: caughtMapRef.current,
+        beaconUnlocked: isBeaconUnlockedRef.current,
+        streetGraph: botStreetGraphRef.current,
+        isHuntPhase: isHuntPhaseRef.current,
+      }
     );
     botVectorsRef.current = nextVectors;
     setOtherLocations((prev) => {
@@ -4692,23 +4927,38 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     const nextVectors = { ...botVectorsRef.current };
     const nextPayloads: Record<string, PlayerLocationPayload> = {};
     const now = Date.now();
+    const graph = botStreetGraphRef.current;
 
     activeBotIds.forEach((botId, idx) => {
       const angle = (idx / Math.max(1, activeBotIds.length)) * Math.PI * 2 + 0.4;
       const jitterDist = targetDistM + (idx % 3) * 4;
-      const lat = anchor.lat + (Math.sin(angle) * jitterDist) / 111320;
-      const lng = anchor.lng + (Math.cos(angle) * jitterDist) / metersPerDegLng;
+      let lat = anchor.lat + (Math.sin(angle) * jitterDist) / 111320;
+      let lng = anchor.lng + (Math.cos(angle) * jitterDist) / metersPerDegLng;
+      if (graph) {
+        const snapped = snapToStreet(graph, lat, lng);
+        if (snapped) {
+          lat = snapped.lat;
+          lng = snapped.lng;
+        }
+      }
+      const prevVec = nextVectors[botId];
       nextVectors[botId] = {
+        ...prevVec,
         lat,
         lng,
         headingRad: angle + Math.PI / 2,
-        speedMps: nextVectors[botId]?.speedMps ?? 2.4,
+        speedMps: BOT_WALK_SPEED_MPS,
+        routeNodeIds: [],
+        routeTargetId: undefined,
+        replanAtMs: 0,
       };
       nextPayloads[botId] = {
         playerId: botId,
         lat,
         lng,
         accuracy: 6,
+        speedMps: BOT_WALK_SPEED_MPS,
+        isStill: false,
         inStorm: false,
         stormExposed: false,
         updatedAt: now,
@@ -5105,9 +5355,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     }
   };
 
-  // Orientación del móvil para Brújula táctica y Modo Bolsillo
+  // Orientación del móvil para Brújula táctica, Modo Bolsillo y rotación del mapa
   useEffect(() => {
-    if (!pocketCompassOn) {
+    const needsCompass =
+      pocketCompassOn || appPrefs.mapOrientation === 'heading';
+    if (!needsCompass) {
       setDeviceHeadingDeg(null);
       return;
     }
@@ -5129,7 +5381,35 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       window.removeEventListener('deviceorientationabsolute', handleOrientation as EventListener);
       window.removeEventListener('deviceorientation', handleOrientation);
     };
-  }, [pocketCompassOn]);
+  }, [pocketCompassOn, appPrefs.mapOrientation]);
+
+  const handleToggleMapOrientation = async () => {
+    const currentPrefs = loadPreferences();
+    const nextOrientation =
+      currentPrefs.mapOrientation === 'heading' ? 'north' : 'heading';
+    if (nextOrientation === 'heading') {
+      const DOE = window.DeviceOrientationEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (DOE && typeof DOE.requestPermission === 'function') {
+        try {
+          await DOE.requestPermission();
+        } catch {
+          // Seguir permitiendo alternar incluso si iOS deniega el sensor
+        }
+      }
+    }
+    savePreferences({ ...currentPrefs, mapOrientation: nextOrientation });
+    triggerHaptic(12);
+    const refreshAfterRotate = () => {
+      mapRef.current?.invalidateSize({ animate: false, pan: false });
+      tileControllerRef.current?.forceRefresh();
+      updateZoneEdgeIndicator();
+    };
+    refreshAfterRotate();
+    window.setTimeout(refreshAfterRotate, 100);
+    window.setTimeout(refreshAfterRotate, 320);
+  };
 
   const handleTogglePocketCompass = async () => {
     if (!canSpectatorPerformAction('compass', { isSpectator, sandboxUnlocked })) {
@@ -5339,12 +5619,46 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     };
   }, [pocketCompassOn, matchWinner, myCaughtRecord]);
 
+  const isHeadingMap = appPrefs.mapOrientation === 'heading';
+  const headingRotDeg = isHeadingMap ? Math.round(deviceHeadingDeg ?? 0) : 0;
+  const showLowBatteryBanner = Boolean(
+    !matchWinner &&
+      myBatteryState &&
+      myBatteryState.level <= 20 &&
+      !myBatteryState.charging &&
+      !lowBatteryBannerDismissed &&
+      (appPrefs.keepScreenAwake || !appPrefs.reducedMotion)
+  );
+
+  const handleApplyBatterySaver = () => {
+    const cur = loadPreferences();
+    savePreferences({
+      ...cur,
+      keepScreenAwake: false,
+      reducedMotion: true,
+    });
+    setLowBatteryBannerDismissed(true);
+    triggerAbilityToast('🔋 Ahorro activado: pantalla libre y animaciones suaves.');
+  };
+
   return (
     <div className="fixed inset-0 z-30 flex h-[100dvh] w-full flex-col overflow-hidden bg-slate-100">
       {/* Mapa a pantalla completa */}
       <div
         ref={mapContainerRef}
-        className="absolute inset-0 z-0 h-full w-full"
+        className={
+          isHeadingMap
+            ? 'baliza-heading-map z-0'
+            : 'absolute inset-0 z-0 h-full w-full'
+        }
+        style={
+          isHeadingMap
+            ? ({
+                transform: `translate(-50%, -50%) rotate(${-headingRotDeg}deg)`,
+                '--baliza-marker-rot': `${headingRotDeg}deg`,
+              } as React.CSSProperties)
+            : undefined
+        }
         aria-label="Mapa en vivo de la partida"
       />
 
@@ -5936,6 +6250,37 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             </div>
           )}
 
+          {showLowBatteryBanner && myBatteryState && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-2.5 py-1.5 text-xs font-semibold text-amber-950 shadow-sm backdrop-blur-xs"
+            >
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                <BatteryLow className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span className="truncate">
+                  Batería baja ({myBatteryState.level}%)
+                </span>
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleApplyBatterySaver}
+                  className="rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-800"
+                >
+                  Ahorrar batería
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLowBatteryBannerDismissed(true)}
+                  aria-label="Cerrar aviso de batería"
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-amber-800 hover:bg-amber-200/60"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {gpsError && activeTab === 'map' && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-1.5 text-xs font-medium text-amber-900 shadow-xs">
               <span>{gpsError}</span>
@@ -6276,6 +6621,40 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Acercar</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMapOrientation()}
+                      className={`flex h-8 items-center justify-center gap-1 rounded-xl border px-2 font-semibold transition-colors ${
+                        isHeadingMap
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{isHeadingMap ? 'Hacia mí' : 'Norte'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = loadPreferences();
+                        savePreferences({
+                          ...cur,
+                          voiceAlertsEnabled: !cur.voiceAlertsEnabled,
+                        });
+                      }}
+                      className={`flex h-8 items-center justify-center gap-1 rounded-xl border px-2 font-semibold transition-colors ${
+                        appPrefs.voiceAlertsEnabled
+                          ? 'border-sky-600 bg-sky-50 text-sky-800'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {appPrefs.voiceAlertsEnabled ? (
+                        <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{appPrefs.voiceAlertsEnabled ? 'Voz ON' : 'Voz OFF'}</span>
+                    </button>
                   </div>
 
                   {abilitiesEnabled &&
@@ -6417,6 +6796,41 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   )}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => void handleToggleMapOrientation()}
+                aria-label={
+                  isHeadingMap
+                    ? 'Mapa hacia donde miro (pulsar para Norte arriba)'
+                    : 'Mapa Norte arriba (pulsar para orientar hacia donde miro)'
+                }
+                title={
+                  isHeadingMap
+                    ? 'Orientación: hacia donde miras (pulsar para Norte arriba)'
+                    : 'Orientación: Norte arriba (pulsar para girar con tu móvil)'
+                }
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors ${
+                  isHeadingMap
+                    ? 'border-slate-900 bg-slate-900 text-emerald-300'
+                    : 'border-slate-200/90 bg-white/95 text-slate-700 hover:bg-white'
+                }`}
+              >
+                <Compass
+                  className="h-4 w-4 transition-transform duration-150"
+                  style={
+                    isHeadingMap
+                      ? { transform: `rotate(${-headingRotDeg}deg)` }
+                      : undefined
+                  }
+                  aria-hidden="true"
+                />
+                {!isHeadingMap && (
+                  <span className="pointer-events-none absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-slate-800 px-0.5 font-mono text-[8px] font-bold text-white">
+                    N
+                  </span>
+                )}
+              </button>
 
               <button
                 type="button"

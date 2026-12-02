@@ -9,26 +9,33 @@ import {
   sanitizePlatinumNameCustomization,
 } from './cosmetics';
 import { safeLocalGet, safeLocalSet } from './safeStorage';
+import { getPreferredMapTileProvider } from './mapTiles';
 import { isSecretSandboxUnlocked } from './soloSandbox';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.7.0';
 export const APP_AUTHOR = 'NizaTF';
 export const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/nizatf';
 
-export type AppTheme = 'light' | 'warm' | 'dark';
+export type AppTheme = 'light' | 'warm' | 'dark' | 'sunlight' | 'midnight';
 export type AppFont = 'sans' | 'rounded' | 'mono' | 'serif';
 export type MapTileStyle = 'standard';
+export type MapOrientation = 'north' | 'heading';
+export type UiScale = 'normal' | 'large';
 
 export interface AppPreferences {
   theme: AppTheme;
   font: AppFont;
+  uiScale: UiScale;
   musicEnabled: boolean;
   musicVolume: number; // 0..100
   sfxEnabled: boolean;
   sfxVolume: number; // 0..100
   mapStyle: MapTileStyle;
+  mapOrientation: MapOrientation;
+  voiceAlertsEnabled: boolean;
   vibrationEnabled: boolean;
   reducedMotion: boolean;
+  keepScreenAwake: boolean;
   equippedCosmetics: PlayerCosmetics;
   debugCosmetics?: PlayerCosmetics;
 }
@@ -36,13 +43,17 @@ export interface AppPreferences {
 export const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'light',
   font: 'sans',
+  uiScale: 'normal',
   musicEnabled: true,
   musicVolume: 80,
   sfxEnabled: true,
   sfxVolume: 85,
   mapStyle: 'standard',
+  mapOrientation: 'north',
+  voiceAlertsEnabled: false,
   vibrationEnabled: true,
   reducedMotion: false,
+  keepScreenAwake: true,
   equippedCosmetics: {},
   debugCosmetics: {},
 };
@@ -78,16 +89,25 @@ function normalizeCosmeticsRaw(raw: unknown): PlayerCosmetics {
   return out;
 }
 
+export function isValidAppTheme(value: unknown): value is AppTheme {
+  return (
+    value === 'light' ||
+    value === 'warm' ||
+    value === 'dark' ||
+    value === 'sunlight' ||
+    value === 'midnight'
+  );
+}
+
 export function loadPreferences(): AppPreferences {
   try {
     const raw = safeLocalGet(PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PREFERENCES, equippedCosmetics: {}, debugCosmetics: {} };
     const parsed = JSON.parse(raw) as Partial<AppPreferences>;
     return {
-      theme:
-        parsed.theme === 'warm' || parsed.theme === 'dark' || parsed.theme === 'light'
-          ? parsed.theme
-          : DEFAULT_PREFERENCES.theme,
+      theme: isValidAppTheme(parsed.theme)
+        ? parsed.theme
+        : DEFAULT_PREFERENCES.theme,
       font:
         parsed.font === 'rounded' ||
         parsed.font === 'mono' ||
@@ -95,6 +115,10 @@ export function loadPreferences(): AppPreferences {
         parsed.font === 'sans'
           ? parsed.font
           : DEFAULT_PREFERENCES.font,
+      uiScale:
+        parsed.uiScale === 'large' || parsed.uiScale === 'normal'
+          ? parsed.uiScale
+          : DEFAULT_PREFERENCES.uiScale,
       musicEnabled:
         typeof parsed.musicEnabled === 'boolean'
           ? parsed.musicEnabled
@@ -106,6 +130,14 @@ export function loadPreferences(): AppPreferences {
           : DEFAULT_PREFERENCES.sfxEnabled,
       sfxVolume: clampVolume(parsed.sfxVolume, DEFAULT_PREFERENCES.sfxVolume),
       mapStyle: 'standard',
+      mapOrientation:
+        parsed.mapOrientation === 'heading' || parsed.mapOrientation === 'north'
+          ? parsed.mapOrientation
+          : DEFAULT_PREFERENCES.mapOrientation,
+      voiceAlertsEnabled:
+        typeof parsed.voiceAlertsEnabled === 'boolean'
+          ? parsed.voiceAlertsEnabled
+          : DEFAULT_PREFERENCES.voiceAlertsEnabled,
       vibrationEnabled:
         typeof parsed.vibrationEnabled === 'boolean'
           ? parsed.vibrationEnabled
@@ -114,6 +146,10 @@ export function loadPreferences(): AppPreferences {
         typeof parsed.reducedMotion === 'boolean'
           ? parsed.reducedMotion
           : DEFAULT_PREFERENCES.reducedMotion,
+      keepScreenAwake:
+        typeof parsed.keepScreenAwake === 'boolean'
+          ? parsed.keepScreenAwake
+          : DEFAULT_PREFERENCES.keepScreenAwake,
       equippedCosmetics: normalizeCosmeticsRaw(parsed.equippedCosmetics),
       debugCosmetics: normalizeCosmeticsRaw(parsed.debugCosmetics),
     };
@@ -153,6 +189,7 @@ export function applyPreferencesToDocument(prefs: AppPreferences): void {
   const root = document.documentElement;
   root.setAttribute('data-theme', prefs.theme);
   root.setAttribute('data-font', prefs.font);
+  root.setAttribute('data-ui-scale', prefs.uiScale);
   root.setAttribute('data-reduce-motion', prefs.reducedMotion ? 'true' : 'false');
 }
 
@@ -244,9 +281,10 @@ export function getMapTileSpec(_style?: MapTileStyle): {
   url: string;
   attribution: string;
 } {
+  const provider = getPreferredMapTileProvider();
   return {
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap',
+    url: provider.url,
+    attribution: provider.attribution,
   };
 }
 

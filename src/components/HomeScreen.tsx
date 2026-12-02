@@ -6,14 +6,24 @@ import {
   Flag,
   FlaskConical,
   HelpCircle,
+  History,
   Plus,
+  QrCode,
+  RotateCcw,
   Shield,
+  Stethoscope,
 } from 'lucide-react';
 import { BUILT_IN_PRESETS, loadCustomPresets } from '../lib/presets';
+import {
+  formatRecentRoomAge,
+  loadLastRoomSetup,
+  loadRecentRoomEntries,
+} from '../lib/quickSetup';
 import { sanitizeRoomCode } from '../lib/storage';
 import { PlayerProfile, RoomRules } from '../types/game';
 import { HomeHelpTour } from './HomeHelpTour';
 import { ProfileCustomizer } from './ProfileCustomizer';
+import { RoomQrScannerModal } from './RoomQrScannerModal';
 import { ShareAppButton } from './ShareAppButton';
 
 interface HomeScreenProps {
@@ -28,6 +38,8 @@ interface HomeScreenProps {
   sandboxUnlocked?: boolean;
   onQuickStartSoloSandbox?: (infectionMode: boolean) => Promise<void>;
   onOpenAchievements?: () => void;
+  onOpenHistory?: () => void;
+  onOpenDiagnostic?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -42,17 +54,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   sandboxUnlocked = false,
   onQuickStartSoloSandbox,
   onOpenAchievements,
+  onOpenHistory,
+  onOpenDiagnostic,
 }) => {
   const [roomCode, setRoomCode] = useState(initialJoinCode);
   const [nameError, setNameError] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('default');
   const [showAllPresetDescriptions, setShowAllPresetDescriptions] = useState(false);
   const [showHelpTour, setShowHelpTour] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [qrNotice, setQrNotice] = useState<string | null>(null);
 
   const allPresets = useMemo(
     () => [...loadCustomPresets(), ...BUILT_IN_PRESETS],
     []
   );
+  const lastRoomSetup = useMemo(() => loadLastRoomSetup(), []);
+  const recentRoomEntries = useMemo(() => loadRecentRoomEntries(), []);
 
   useEffect(() => {
     if (initialJoinCode) {
@@ -133,6 +151,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <Plus className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span>{isBusy ? 'Creando sala...' : 'Crear sala nueva'}</span>
               </button>
+
+              {lastRoomSetup && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    if (!validateName()) return;
+                    void onCreateRoom(lastRoomSetup.rules);
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                    <span className="truncate">Repetir última sala</span>
+                  </span>
+                  <span className="font-mono text-[11px] font-medium text-slate-500 shrink-0">
+                    {lastRoomSetup.label}
+                  </span>
+                </button>
+              )}
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2.5">
@@ -228,7 +266,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <div className="flex-grow border-t border-slate-200" />
             </div>
 
-            {/* Unirse con código */}
+            {/* Unirse con código o QR */}
             <form onSubmit={handleJoinSubmit} className="space-y-2">
               <div className="flex gap-2">
                 <input
@@ -243,10 +281,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   value={roomCode}
                   onChange={(e) => {
                     onClearJoinError();
+                    setQrNotice(null);
                     setRoomCode(sanitizeRoomCode(e.target.value));
                   }}
                   className="h-12 w-full flex-1 rounded-xl border border-slate-300 bg-white px-4 text-center font-mono text-lg font-bold tracking-[0.2em] text-slate-900 uppercase placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:normal-case placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                 />
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setQrNotice(null);
+                    setShowQrScanner(true);
+                  }}
+                  aria-label="Escanear QR de sala"
+                  title="Escanear código QR"
+                  className="inline-flex h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 transition-colors shrink-0"
+                >
+                  <QrCode className="h-4.5 w-4.5 text-emerald-600" aria-hidden="true" />
+                  <span className="hidden sm:inline">QR</span>
+                </button>
                 <button
                   type="submit"
                   disabled={isBusy || roomCode.length < 4}
@@ -260,6 +313,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <p role="alert" className="text-xs font-semibold text-rose-600">
                   {joinError}
                 </p>
+              )}
+              {qrNotice && !joinError && (
+                <p role="status" className="text-xs font-semibold text-emerald-700">
+                  {qrNotice}
+                </p>
+              )}
+              {recentRoomEntries.length > 0 && !roomCode && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Recientes:
+                  </span>
+                  {recentRoomEntries.map((entry) => {
+                    const ageLabel = formatRecentRoomAge(entry.savedAt);
+                    return (
+                      <button
+                        key={entry.code}
+                        type="button"
+                        onClick={() => {
+                          onClearJoinError();
+                          setQrNotice(null);
+                          setRoomCode(entry.code);
+                        }}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-800 hover:bg-slate-100"
+                      >
+                        <span className="font-mono font-bold tracking-wider">
+                          {entry.code}
+                        </span>
+                        {entry.hostName && (
+                          <span className="max-w-[95px] truncate font-medium text-slate-600">
+                            · {entry.hostName}
+                          </span>
+                        )}
+                        {ageLabel && (
+                          <span className="font-mono text-[10px] text-slate-500">
+                            · {ageLabel}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </form>
 
@@ -360,6 +454,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="flex-1 min-w-[200px]">
               <ShareAppButton variant="card" />
             </div>
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <History className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <span>Historial</span>
+              </button>
+            )}
             {onOpenAchievements && (
               <button
                 type="button"
@@ -370,6 +474,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span>Logros</span>
               </button>
             )}
+            {onOpenDiagnostic && (
+              <button
+                type="button"
+                onClick={onOpenDiagnostic}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Stethoscope className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                <span>Permisos</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -378,6 +492,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         open={showHelpTour}
         onClose={() => setShowHelpTour(false)}
       />
+
+      {showQrScanner && (
+        <RoomQrScannerModal
+          onDetected={(detectedCode) => {
+            setShowQrScanner(false);
+            onClearJoinError();
+            setRoomCode(detectedCode);
+            if (profile.name.trim().length >= 2) {
+              setNameError(null);
+              setQrNotice(null);
+              void onJoinRoom(detectedCode);
+            } else {
+              setQrNotice(`Código ${detectedCode} leído. Pon tu nombre y pulsa Entrar.`);
+              document.getElementById('player-name-input')?.focus();
+            }
+          }}
+          onClose={() => setShowQrScanner(false)}
+        />
+      )}
     </div>
   );
 };

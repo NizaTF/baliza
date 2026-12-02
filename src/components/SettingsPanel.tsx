@@ -1,6 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Award, Check, Coffee, ExternalLink, Flame, Footprints, Lock, SlidersHorizontal, Sparkles, Timer, Volume2, X } from 'lucide-react';
+import {
+  Activity,
+  Award,
+  Check,
+  Coffee,
+  Copy,
+  Download,
+  ExternalLink,
+  Flame,
+  Footprints,
+  History,
+  Lock,
+  SlidersHorizontal,
+  Sparkles,
+  Stethoscope,
+  Timer,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { AchievementsModal } from './AchievementsModal';
+import { MatchHistoryModal } from './MatchHistoryModal';
+import { PermissionsDiagnosticModal } from './PermissionsDiagnosticModal';
 import {
   loadStatsAndAchievements,
   subscribeAchievements,
@@ -34,6 +56,10 @@ import {
   triggerHaptic,
 } from '../lib/preferences';
 import {
+  exportBalizaBackupJson,
+  importBalizaBackupJson,
+} from '../lib/profileBackup';
+import {
   playMusicPreviewSample,
   playPixelUiClick,
   playSecretUnlockChime,
@@ -58,12 +84,16 @@ interface SettingsPanelProps {
   onProfileChange?: (next: PlayerProfile) => void;
   isInRoom?: boolean;
   onOpenAchievements?: () => void;
+  onOpenHistory?: () => void;
+  onOpenDiagnostic?: () => void;
 }
 
-const THEME_OPTIONS: Array<{ id: AppTheme; label: string }> = [
-  { id: 'light', label: 'Claro' },
-  { id: 'warm', label: 'Crema' },
-  { id: 'dark', label: 'Oscuro' },
+const THEME_OPTIONS: Array<{ id: AppTheme; label: string; hint: string }> = [
+  { id: 'light', label: 'Claro', hint: 'Fondo limpio estándar para uso diario.' },
+  { id: 'warm', label: 'Crema', hint: 'Tono cálido suave para descansar la vista.' },
+  { id: 'sunlight', label: 'Sol', hint: 'Alto contraste reforzado para exterior bajo luz directa.' },
+  { id: 'dark', label: 'Oscuro', hint: 'Pizarra oscura equilibrada para jugar de noche.' },
+  { id: 'midnight', label: 'Táctico', hint: 'Negro OLED profundo con contraste máximo y ahorro de pantalla.' },
 ];
 
 const FONT_OPTIONS: Array<{ id: AppFont; label: string; previewFont: string }> = [
@@ -109,12 +139,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onProfileChange,
   isInRoom = false,
   onOpenAchievements,
+  onOpenHistory,
+  onOpenDiagnostic,
 }) => {
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
   const [localAchievementsOpen, setLocalAchievementsOpen] = useState(false);
+  const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
+  const [localDiagnosticOpen, setLocalDiagnosticOpen] = useState(false);
   const [cosmeticTab, setCosmeticTab] = useState<CosmeticKind>('nameEffect');
   const [platinumModalTab, setPlatinumModalTab] = useState<PlatinumTab | null>(null);
   const [showDebugModal, setShowDebugModal] = useState(false);
+  const [showPasteBackup, setShowPasteBackup] = useState(false);
+  const [pasteBackupText, setPasteBackupText] = useState('');
+  const [backupCopied, setBackupCopied] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [debugUnlockAll, setDebugUnlockAll] = useState(() =>
     isSecretSandboxUnlocked()
   );
@@ -196,6 +238,87 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     const next = savePreferences({ ...prefs, ...patch });
     setPrefs(next);
   };
+
+  const handleDownloadBackup = () => {
+    try {
+      const json = exportBalizaBackupJson(APP_VERSION);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `baliza-hunt-copia-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupFeedback({
+        ok: true,
+        message: 'Archivo de copia de seguridad descargado.',
+      });
+    } catch {
+      setBackupFeedback({
+        ok: false,
+        message: 'No se pudo descargar el archivo en este navegador.',
+      });
+    }
+  };
+
+  const handleCopyBackupJson = async () => {
+    try {
+      const json = exportBalizaBackupJson(APP_VERSION);
+      await navigator.clipboard.writeText(json);
+      setBackupCopied(true);
+      setTimeout(() => setBackupCopied(false), 2000);
+      setBackupFeedback({
+        ok: true,
+        message: 'Copia copiada al portapapeles.',
+      });
+    } catch {
+      setBackupFeedback({
+        ok: false,
+        message: 'No pudimos copiar al portapapeles. Usa «Descargar .json».',
+      });
+    }
+  };
+
+  const handleApplyBackupRaw = (raw: string) => {
+    try {
+      const summary = importBalizaBackupJson(raw);
+      if (onProfileChange) {
+        onProfileChange(summary.profile);
+      }
+      setPrefs(loadPreferences());
+      setShowPasteBackup(false);
+      setPasteBackupText('');
+      setBackupFeedback({
+        ok: true,
+        message: `Copia restaurada: ${summary.achievementsCount} logros, ${summary.matchesRestored} partidas y ${summary.presetsRestored} modos.`,
+      });
+    } catch (err) {
+      setBackupFeedback({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo importar la copia de seguridad.',
+      });
+    }
+  };
+
+  const handleBackupFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        handleApplyBackupRaw(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const isAllAudioMuted = !prefs.musicEnabled && !prefs.sfxEnabled;
 
   const trimmedNameLength = profile ? profile.name.trim().length : 0;
   const profileNameError =
@@ -561,19 +684,35 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 Tu actividad acumulada
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenAchievements) {
-                  onOpenAchievements();
-                } else {
-                  setLocalAchievementsOpen(true);
-                }
-              }}
-              className="text-xs font-semibold text-emerald-700 hover:underline"
-            >
-              Ver logros ({unlockedAchievementIds.size})
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenHistory) {
+                    onOpenHistory();
+                  } else {
+                    setLocalHistoryOpen(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:underline"
+              >
+                <History className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Historial</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAchievements) {
+                    onOpenAchievements();
+                  } else {
+                    setLocalAchievementsOpen(true);
+                  }
+                }}
+                className="text-xs font-semibold text-emerald-700 hover:underline"
+              >
+                Ver logros ({unlockedAchievementIds.size})
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -633,9 +772,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <section className="py-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-900">Apariencia</h2>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <p className="text-xs font-medium text-slate-500">Tema</p>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-5">
               {THEME_OPTIONS.map((opt) => {
                 const active = prefs.theme === opt.id;
                 return (
@@ -654,6 +793,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 );
               })}
             </div>
+            <p className="text-[11px] text-slate-500">
+              {THEME_OPTIONS.find((t) => t.id === prefs.theme)?.hint}
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -679,13 +821,68 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               })}
             </div>
           </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-slate-500">
+              Tamaño de texto y botones
+            </p>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+              {(
+                [
+                  { id: 'normal' as const, label: 'Normal' },
+                  { id: 'large' as const, label: 'Grande (fácil lectura)' },
+                ]
+              ).map((opt) => {
+                const active = prefs.uiScale === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updatePrefs({ uiScale: opt.id })}
+                    className={`min-h-[38px] rounded-lg px-2 text-xs sm:text-sm font-semibold transition-colors ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
         {/* 2. Música y Sonidos */}
         <section className="py-5 space-y-5">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Música y sonidos
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Música y sonidos
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                const enableBoth = isAllAudioMuted;
+                updatePrefs({
+                  musicEnabled: enableBoth,
+                  sfxEnabled: enableBoth,
+                });
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {isAllAudioMuted ? (
+                <>
+                  <Volume2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>Activar audio</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Silenciar todo</span>
+                </>
+              )}
+            </button>
+          </div>
 
           {/* Música */}
           <div className="space-y-2.5">
@@ -810,6 +1007,75 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-slate-900">
+                Mantener pantalla encendida
+              </p>
+              <p className="text-xs text-slate-500">
+                Evita que el móvil se bloquee durante la partida. Desactívalo si juegas en el bolsillo para ahorrar batería.
+              </p>
+            </div>
+            <SimpleSwitch
+              checked={prefs.keepScreenAwake}
+              ariaLabel="Mantener pantalla siempre encendida"
+              onToggle={() =>
+                updatePrefs({ keepScreenAwake: !prefs.keepScreenAwake })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-sm font-semibold text-slate-900">
+              Orientación del mapa
+            </p>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+              {(
+                [
+                  { id: 'north' as const, label: 'Norte arriba' },
+                  { id: 'heading' as const, label: 'Hacia donde miro' },
+                ]
+              ).map((opt) => {
+                const active = prefs.mapOrientation === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updatePrefs({ mapOrientation: opt.id })}
+                    className={`min-h-[38px] rounded-lg px-2 text-xs sm:text-sm font-semibold transition-colors ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-slate-500">
+              «Hacia donde miro» gira el mapa con la brújula de tu móvil.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Avisos por voz en partida
+              </p>
+              <p className="text-xs text-slate-500">
+                Frases cortas al empezar la caza, cerrarse la zona o acercarse un rival.
+              </p>
+            </div>
+            <SimpleSwitch
+              checked={prefs.voiceAlertsEnabled}
+              ariaLabel="Activar avisos por voz en partida"
+              onToggle={() =>
+                updatePrefs({ voiceAlertsEnabled: !prefs.voiceAlertsEnabled })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
                 Animaciones suaves
               </p>
               <p className="text-xs text-slate-500">
@@ -825,7 +1091,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             />
           </div>
 
-          <div className="pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenDiagnostic) {
+                  onOpenDiagnostic();
+                } else {
+                  setLocalDiagnosticOpen(true);
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <Stethoscope className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+              <span>Centro de diagnóstico y permisos</span>
+            </button>
+
             <button
               type="button"
               onClick={() => savePreferences({ ...DEFAULT_PREFERENCES })}
@@ -834,6 +1115,105 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               Restablecer ajustes por defecto
             </button>
           </div>
+        </section>
+
+        {/* 3.5. Copia de seguridad y traspaso */}
+        <section className="py-5 space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Copia de seguridad y traspaso
+            </h2>
+            <p className="text-xs text-slate-500">
+              Guarda o pasa a otro móvil tu perfil, logros, estadísticas, historial y modos personalizados.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Exportar .json</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyBackupJson()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              {backupCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span className="text-emerald-700">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Copiar código</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => backupFileInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <Upload className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+              <span>Importar archivo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowPasteBackup((v) => !v)}
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+            >
+              <span>{showPasteBackup ? 'Ocultar pegado' : 'Pegar texto'}</span>
+            </button>
+
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleBackupFileSelected}
+              className="hidden"
+            />
+          </div>
+
+          {showPasteBackup && (
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <textarea
+                rows={3}
+                value={pasteBackupText}
+                onChange={(e) => setPasteBackupText(e.target.value)}
+                placeholder="Pega aquí el contenido JSON de tu copia de seguridad..."
+                className="w-full rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!pasteBackupText.trim()}
+                onClick={() => handleApplyBackupRaw(pasteBackupText)}
+                className="inline-flex min-h-[38px] items-center rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Restaurar copia pegada
+              </button>
+            </div>
+          )}
+
+          {backupFeedback && (
+            <p
+              role="status"
+              className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                backupFeedback.ok
+                  ? 'bg-emerald-50 text-emerald-900'
+                  : 'bg-rose-50 text-rose-900'
+              }`}
+            >
+              {backupFeedback.message}
+            </p>
+          )}
         </section>
 
         {/* 4. Versión, autor y Buy Me a Coffee */}
@@ -884,6 +1264,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       </div>
       {localAchievementsOpen && (
         <AchievementsModal onClose={() => setLocalAchievementsOpen(false)} />
+      )}
+      {localHistoryOpen && (
+        <MatchHistoryModal onClose={() => setLocalHistoryOpen(false)} />
+      )}
+      {localDiagnosticOpen && (
+        <PermissionsDiagnosticModal
+          onClose={() => setLocalDiagnosticOpen(false)}
+        />
       )}
       {platinumModalTab && (
         <PlatinumCustomizer

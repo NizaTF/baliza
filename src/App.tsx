@@ -5,8 +5,10 @@ import { HomeScreen } from './components/HomeScreen';
 import { KickedOverlay } from './components/KickedOverlay';
 import { LobbyScreen } from './components/LobbyScreen';
 import { LobbyToastHost, LobbyToastItem } from './components/LobbyToastHost';
+import { MatchHistoryModal } from './components/MatchHistoryModal';
 import { MatchScreen } from './components/MatchScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
+import { PermissionsDiagnosticModal } from './components/PermissionsDiagnosticModal';
 import { PixelBalizaMark } from './components/PixelIcons';
 import { RulesEditor } from './components/RulesEditor';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -32,6 +34,7 @@ import {
   verifyPlayerInRoom,
 } from './lib/roomService';
 import {
+  sendBackgroundNotification,
   startBackgroundKeepAlive,
   stopBackgroundKeepAlive,
 } from './lib/backgroundRunner';
@@ -60,6 +63,7 @@ import {
   triggerHaptic,
 } from './lib/preferences';
 import { sanitizeAvatarPhoto } from './lib/avatarPhoto';
+import { saveLastRoomSetup, saveRecentRoomCode } from './lib/quickSetup';
 import { hydrateFromIndexedDbFallback } from './lib/safeStorage';
 import {
   getPlayerId,
@@ -165,6 +169,11 @@ export default function App() {
   const [view, setView] = useState<AppView>('home');
   const [showSettings, setShowSettings] = useState(false);
   const [showAchievements, setShowAchievements] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showDiagnostic, setShowDiagnostic] = useState(false);
+  const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(
+    () => loadPreferences().keepScreenAwake
+  );
   const [room, setRoom] = useState<RoomRecord | null>(null);
   const [players, setPlayers] = useState<PlayerRecord[]>([]);
   const [initialJoinCode, setInitialJoinCode] = useState<string>('');
@@ -211,6 +220,7 @@ export default function App() {
   }>({ roomId: null, ids: new Set(), initialized: false });
   const lastCountdownBeepSecRef = useRef<number | null>(null);
   const lastCountdownStartedAtRef = useRef<string | null>(null);
+  const lastNotifiedMatchStartRef = useRef<string | null>(null);
   const kickedContextRef = useRef({
     name: profile.name,
     emoji: profile.emoji,
@@ -503,20 +513,22 @@ export default function App() {
 
   // Wake Lock y resincronización automática
   useEffect(() => {
-    if (!room?.id) return;
-    const activeRoomId = room.id;
+    return subscribePreferences((nextPrefs) => {
+      setKeepScreenAwake(nextPrefs.keepScreenAwake);
+    });
+  }, []);
 
-    touchSessionHeartbeat(playerId);
-    const heartbeatTimer = window.setInterval(() => {
-      touchSessionHeartbeat(playerId);
-    }, 3000);
+  // Wake Lock opcional (controlado desde Ajustes -> Mantener pantalla encendida)
+  useEffect(() => {
+    if (!room?.id || !keepScreenAwake) return;
 
     let wakeLockSentinel: WakeLockSentinel | null = null;
-    let lastResyncAt = 0;
+    let cancelled = false;
 
     const requestWakeLock = async () => {
       try {
         if (
+          !cancelled &&
           'wakeLock' in navigator &&
           document.visibilityState === 'visible' &&
           !wakeLockSentinel
@@ -533,13 +545,41 @@ export default function App() {
 
     void requestWakeLock();
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (wakeLockSentinel) {
+        void wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+    };
+  }, [room?.id, keepScreenAwake]);
+
+  // Mantener latido de pestaña activa, resincronización y aviso al salir de la sala
+  useEffect(() => {
+    if (!room?.id) return;
+    const activeRoomId = room.id;
+
+    touchSessionHeartbeat(playerId);
+    const heartbeatTimer = window.setInterval(() => {
+      touchSessionHeartbeat(playerId);
+    }, 3000);
+
+    let lastResyncAt = 0;
+
     const resyncFromServer = async (forceReconnect = false) => {
       const now = Date.now();
       if (!forceReconnect && now - lastResyncAt < 5000) return;
       lastResyncAt = now;
 
       touchSessionHeartbeat(playerId);
-      void requestWakeLock();
       if (forceReconnect) {
         setReconnectKey((k) => k + 1);
       }
@@ -606,10 +646,6 @@ export default function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
-      if (wakeLockSentinel) {
-        void wakeLockSentinel.release().catch(() => {});
-        wakeLockSentinel = null;
-      }
     };
   }, [room?.id, playerId]);
 
@@ -788,7 +824,16 @@ export default function App() {
 
     if (lastCountdownStartedAtRef.current !== lobbyCountdown.startedAt) {
       lastCountdownStartedAtRef.current = lobbyCountdown.startedAt;
-      triggerHaptic([16, 40, 16]);
+      if (document.visibilityState !== 'visible') {
+        triggerHaptic([120, 70, 120, 70, 180]);
+        void sendBackgroundNotification(
+          '¡Baliza Hunt · La partida empieza!',
+          'Vuelve a la app: la cuenta atrás de inicio acaba de comenzar.',
+          'baliza-lobby-countdown'
+        );
+      } else {
+        triggerHaptic([16, 40, 16]);
+      }
     }
 
     const updateTick = () => {
@@ -822,6 +867,23 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [room?.id, isMatchActive, lobbyCountdown?.startedAt, lobbyCountdown?.durationSec, clockOffsetMs]);
+
+  // Aviso reforzado si la partida arranca mientras el usuario estaba en otra app o pestaña
+  const activeMatchStartedAt = room?.rules?.matchState?.startedAt ?? null;
+  useEffect(() => {
+    if (!isMatchActive || !activeMatchStartedAt) return;
+    if (lastNotifiedMatchStartRef.current === activeMatchStartedAt) return;
+    lastNotifiedMatchStartRef.current = activeMatchStartedAt;
+    const startAgeMs = Date.now() - new Date(activeMatchStartedAt).getTime();
+    if (startAgeMs <= 12000 && document.visibilityState !== 'visible') {
+      triggerHaptic([140, 70, 140, 70, 220]);
+      void sendBackgroundNotification(
+        '¡Baliza Hunt · Partida iniciada!',
+        'La partida acaba de arrancar. ¡Vuelve al mapa ahora!',
+        'baliza-match-started'
+      );
+    }
+  }, [isMatchActive, activeMatchStartedAt]);
 
   useEffect(() => {
     return subscribeSecretSandbox((unlocked) => {
@@ -925,6 +987,7 @@ export default function App() {
         initialRules,
         playerId
       );
+      saveLastRoomSetup(initialRules);
       setCachedPlayerId(player.id);
       setPlayerId(player.id);
       setRoom(createdRoom);
@@ -979,6 +1042,10 @@ export default function App() {
           };
         }
       }
+      const hostPlayer = result.players.find(
+        (p) => p.is_host || p.id === joinedRoom.host_id
+      );
+      saveRecentRoomCode(joinedRoom.code, hostPlayer?.name);
       setCachedPlayerId(result.player.id);
       setPlayerId(result.player.id);
       setRoom(joinedRoom);
@@ -1014,6 +1081,7 @@ export default function App() {
         playerCosmetics: room.rules.playerCosmetics,
       };
       const updated = await updateRoomRules(room.id, mergedRules);
+      saveLastRoomSetup(mergedRules);
       setRoom(updated);
       setView('lobby');
     } catch (err) {
@@ -1044,6 +1112,48 @@ export default function App() {
         err instanceof Error
           ? err.message
           : 'No se pudieron actualizar los roles.'
+      );
+    }
+  };
+
+  const handleToggleLobbyReady = async () => {
+    if (!room) return;
+    const prevReady = Boolean(room.rules.lobbyReadyMap?.[playerId]);
+    const optimisticMap = {
+      ...(room.rules.lobbyReadyMap || {}),
+      [playerId]: !prevReady,
+    };
+    setRoom((prev) =>
+      prev
+        ? { ...prev, rules: { ...prev.rules, lobbyReadyMap: optimisticMap } }
+        : prev
+    );
+    try {
+      const latest = await fetchRoomState(room.id);
+      const baseRules = latest?.room.rules ?? room.rules;
+      const nextMap = {
+        ...(baseRules.lobbyReadyMap || {}),
+        [playerId]: !prevReady,
+      };
+      const updated = await updateRoomRules(room.id, {
+        ...baseRules,
+        lobbyReadyMap: nextMap,
+      });
+      setRoom(updated);
+    } catch {
+      setRoom((prev) =>
+        prev
+          ? {
+              ...prev,
+              rules: {
+                ...prev.rules,
+                lobbyReadyMap: {
+                  ...(prev.rules.lobbyReadyMap || {}),
+                  [playerId]: prevReady,
+                },
+              },
+            }
+          : prev
       );
     }
   };
@@ -1171,6 +1281,7 @@ export default function App() {
         const nextRules: RoomRules = {
           ...effectiveRules,
           lobbyCountdown: null,
+          lobbyReadyMap: {},
           matchState: {
             active: true,
             // Margen de 950ms para que el evento Realtime llegue a todos los dispositivos antes de t=0
@@ -1735,6 +1846,7 @@ export default function App() {
     try {
       const nextRules: RoomRules = {
         ...room.rules,
+        lobbyReadyMap: {},
         matchState: null,
       };
       const updated = await updateRoomRules(room.id, nextRules);
@@ -1862,6 +1974,7 @@ export default function App() {
       const nextRules: RoomRules = {
         ...effectiveRules,
         lobbyCountdown: null,
+        lobbyReadyMap: {},
         matchState: {
           active: true,
           startedAt: new Date().toISOString(),
@@ -2314,6 +2427,8 @@ export default function App() {
             onProfileChange={handleSettingsProfileChange}
             isInRoom={Boolean(room)}
             onOpenAchievements={() => setShowAchievements(true)}
+            onOpenHistory={() => setShowHistory(true)}
+            onOpenDiagnostic={() => setShowDiagnostic(true)}
           />
         ) : (
           <>
@@ -2330,6 +2445,8 @@ export default function App() {
                 sandboxUnlocked={sandboxUnlocked}
                 onQuickStartSoloSandbox={handleQuickStartSoloSandbox}
                 onOpenAchievements={() => setShowAchievements(true)}
+                onOpenHistory={() => setShowHistory(true)}
+                onOpenDiagnostic={() => setShowDiagnostic(true)}
               />
             )}
 
@@ -2363,6 +2480,7 @@ export default function App() {
                 onKickPlayer={handleKickPlayer}
                 onTransferHost={handleTransferHost}
                 onUpdateManualRoles={handleUpdateManualRoles}
+                onToggleReady={handleToggleLobbyReady}
                 onEditRules={() => setView('host_rules')}
                 onStartMatch={handleStartMatch}
                 isStartingMatch={isStartingMatch}
@@ -2398,6 +2516,14 @@ export default function App() {
       )}
       {showAchievements && (
         <AchievementsModal onClose={() => setShowAchievements(false)} />
+      )}
+      {showHistory && (
+        <MatchHistoryModal onClose={() => setShowHistory(false)} />
+      )}
+      {showDiagnostic && (
+        <PermissionsDiagnosticModal
+          onClose={() => setShowDiagnostic(false)}
+        />
       )}
     </div>
   );

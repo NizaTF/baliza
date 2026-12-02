@@ -44,6 +44,9 @@ import {
   saveCustomPreset,
 } from './presets';
 import {
+  BOT_SPRINT_SPEED_MPS,
+  BOT_WALK_SPEED_MPS,
+  BotMotionVector,
   createBotPlayers,
   findBotAutoCapture,
   pickBotAbilityAction,
@@ -51,6 +54,7 @@ import {
   setSecretSandboxUnlocked,
   stepBotVectors,
 } from './soloSandbox';
+import { buildStreetGraphFromWays, snapToStreet } from './botStreetGraph';
 import {
   applyAnchorToRulesZones,
   areZonesAtDefaultValencia,
@@ -99,10 +103,31 @@ import {
 } from './avatarPhoto';
 import { loadProfile, saveProfile } from './storage';
 import {
+  clearMatchHistory,
+  deleteMatchHistoryEntry,
+  loadMatchHistory,
+  saveMatchToHistory,
+} from './matchHistory';
+import {
+  clearLastRoomSetup,
+  formatRecentRoomAge,
+  loadLastRoomSetup,
+  loadRecentRoomCodes,
+  loadRecentRoomEntries,
+  saveLastRoomSetup,
+  saveRecentRoomCode,
+} from './quickSetup';
+import {
+  exportBalizaBackupJson,
+  importBalizaBackupJson,
+} from './profileBackup';
+import {
   formatProjectBundle,
   getExportMimeAndExtension,
 } from './projectExportFormat';
-import { DEFAULT_RULES, PlayerRecord, PlayerRole } from '../types/game';
+import { normalizeRouteToBox } from './shareCardCanvas';
+import { extractRoomCodeFromQrPayload } from '../components/RoomQrScannerModal';
+import { DEFAULT_RULES, PlayerRecord, PlayerRole, RoomRules } from '../types/game';
 
 export interface FeatureTestCaseResult {
   id: string;
@@ -1807,6 +1832,495 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       return 'Canales de llamada, corte/cambio de bando, bots de voz debug y curva de señal radio OK.';
+    }
+  );
+
+  await runCase(
+    'app_qol_history_themes_wakelock_backup',
+    'QoL App: Temas, pantalla activa, historial, última sala y copia de seguridad',
+    () => {
+      // 1. Temas Sol / Táctico + keepScreenAwake
+      const prevPrefs = loadPreferences();
+      savePreferences({
+        ...DEFAULT_PREFERENCES,
+        theme: 'sunlight',
+        keepScreenAwake: false,
+      });
+      const loadedSunlight = loadPreferences();
+      assertCondition(
+        loadedSunlight.theme === 'sunlight' && loadedSunlight.keepScreenAwake === false,
+        'La preferencia de tema Sol y keepScreenAwake=false deben persistir.'
+      );
+
+      savePreferences({
+        ...loadedSunlight,
+        theme: 'midnight',
+        keepScreenAwake: true,
+      });
+      const loadedMidnight = loadPreferences();
+      assertCondition(
+        loadedMidnight.theme === 'midnight' && loadedMidnight.keepScreenAwake === true,
+        'El tema Táctico (midnight) y keepScreenAwake=true deben persistir.'
+      );
+
+      // 2. Historial de partidas (debug skip, deduplicación, delete, clear)
+      clearMatchHistory();
+      const basePlayers: PlayerRecord[] = [
+        {
+          id: 'p_hist_1',
+          room_id: 'r1',
+          name: 'Ana',
+          emoji: '🦊',
+          color: '#10B981',
+          is_host: true,
+          joined_at: new Date().toISOString(),
+        },
+        {
+          id: 'p_hist_2',
+          room_id: 'r1',
+          name: 'Luis',
+          emoji: '🐺',
+          color: '#EF4444',
+          is_host: false,
+          joined_at: new Date().toISOString(),
+        },
+      ];
+      const debugSkipped = saveMatchToHistory({
+        matchKey: 'debug_skip_1',
+        winner: 'hiders',
+        winReason: 'time_expired',
+        didWin: true,
+        myRole: 'hider',
+        currentPlayerId: 'p_hist_1',
+        players: basePlayers,
+        roles: { p_hist_1: 'hider', p_hist_2: 'seeker' },
+        caughtMap: {},
+        matchDurationSec: 180,
+        activeSec: 180,
+        isDebugMode: true,
+      });
+      assertCondition(
+        debugSkipped === null && loadMatchHistory().length === 0,
+        'Las partidas en modo debug no deben guardarse en el historial.'
+      );
+
+      const saved1 = saveMatchToHistory({
+        matchKey: 'real_match_1',
+        winner: 'hiders',
+        winReason: 'beacon_extracted',
+        didWin: true,
+        myRole: 'hider',
+        currentPlayerId: 'p_hist_1',
+        players: basePlayers,
+        roles: { p_hist_1: 'hider', p_hist_2: 'seeker' },
+        caughtMap: {},
+        recapRoutes: {
+          p_hist_1: { playerId: 'p_hist_1', totalMeters: 940, points: [] },
+        },
+        matchDurationSec: 210,
+        activeSec: 210,
+      });
+      saveMatchToHistory({
+        matchKey: 'real_match_1',
+        winner: 'hiders',
+        winReason: 'beacon_extracted',
+        didWin: true,
+        myRole: 'hider',
+        currentPlayerId: 'p_hist_1',
+        players: basePlayers,
+        roles: { p_hist_1: 'hider', p_hist_2: 'seeker' },
+        caughtMap: {},
+        matchDurationSec: 210,
+        activeSec: 210,
+      });
+      assertCondition(
+        Boolean(saved1) &&
+          loadMatchHistory().length === 1 &&
+          loadMatchHistory()[0].meters === 940 &&
+          loadMatchHistory()[0].caloriesKcal > 0,
+        'El historial debe guardar partidas reales sin duplicar por matchKey y calcular distancia y calorías.'
+      );
+
+      // 3. Última configuración y códigos recientes
+      clearLastRoomSetup();
+      saveLastRoomSetup({
+        ...DEFAULT_RULES,
+        roundDuration: 14,
+        modifiers: {
+          ...DEFAULT_RULES.modifiers,
+          radioModeEnabled: true,
+        },
+      });
+      const lastSetup = loadLastRoomSetup();
+      saveRecentRoomCode('K7X2');
+      saveRecentRoomCode('M4P9');
+      saveRecentRoomCode('K7X2');
+      const recentCodes = loadRecentRoomCodes();
+      assertCondition(
+        Boolean(lastSetup && lastSetup.label.includes('Radio') && lastSetup.rules.roundDuration === 14) &&
+          recentCodes[0] === 'K7X2' &&
+          recentCodes[1] === 'M4P9',
+        'Debe guardarse la última configuración de sala y deduplicar códigos recientes.'
+      );
+
+      // 4. Copia de seguridad (Exportar / Importar / Validar)
+      saveProfile({ name: 'TesterQoL', emoji: '🛰️', color: '#0EA5E9' });
+      const backupJson = exportBalizaBackupJson('1.6.0');
+
+      deleteMatchHistoryEntry(saved1!.id);
+      assertCondition(loadMatchHistory().length === 0, 'Debe poder borrarse una entrada del historial.');
+
+      saveProfile({ name: 'Otro', emoji: '🐸', color: '#F59E0B' });
+      savePreferences({ ...DEFAULT_PREFERENCES, theme: 'light', keepScreenAwake: false });
+
+      const restored = importBalizaBackupJson(backupJson);
+      assertCondition(
+        restored.profile.name === 'TesterQoL' &&
+          restored.matchesRestored === 1 &&
+          loadPreferences().theme === 'midnight' &&
+          loadPreferences().keepScreenAwake === true &&
+          loadMatchHistory().length === 1,
+        'La importación de copia de seguridad debe restaurar perfil, preferencias e historial.'
+      );
+
+      let invalidThrew = false;
+      try {
+        importBalizaBackupJson('{"format":"otro_juego"}');
+      } catch {
+        invalidThrew = true;
+      }
+      assertCondition(invalidThrew, 'Debe rechazar copias de seguridad con formato inválido.');
+
+      // Restaurar estado limpio
+      clearMatchHistory();
+      clearLastRoomSetup();
+      savePreferences(prevPrefs);
+
+      return 'Temas, Wake Lock configurable, historial local, última sala y copia JSON OK.';
+    }
+  );
+
+  await runCase(
+    'app_qol_v17_batch',
+    'QoL v1.7.0: Escala grande, orientación mapa, avisos voz, QR, recientes enriquecidos y tarjeta PNG',
+    () => {
+      const prevPrefs = loadPreferences();
+
+      // 1. Persistencia + backup de uiScale, mapOrientation y voiceAlertsEnabled
+      savePreferences({
+        ...DEFAULT_PREFERENCES,
+        uiScale: 'large',
+        mapOrientation: 'heading',
+        voiceAlertsEnabled: true,
+      });
+      const loaded = loadPreferences();
+      assertCondition(
+        loaded.uiScale === 'large' &&
+          loaded.mapOrientation === 'heading' &&
+          loaded.voiceAlertsEnabled === true,
+        'Debe persistir uiScale=large, mapOrientation=heading y voiceAlertsEnabled=true.'
+      );
+      const backupJson = exportBalizaBackupJson('1.7.0');
+      savePreferences({ ...DEFAULT_PREFERENCES });
+      importBalizaBackupJson(backupJson);
+      const afterImport = loadPreferences();
+      assertCondition(
+        afterImport.uiScale === 'large' &&
+          afterImport.mapOrientation === 'heading' &&
+          afterImport.voiceAlertsEnabled === true,
+        'La copia de seguridad debe restaurar uiScale, mapOrientation y voiceAlertsEnabled.'
+      );
+      savePreferences(prevPrefs);
+
+      // 2. Códigos recientes enriquecidos con anfitrión, timestamp y compatibilidad legacy
+      safeLocalSet('baliza_recent_room_codes_v1', JSON.stringify(['AB12']));
+      const migrated = loadRecentRoomEntries();
+      assertCondition(
+        migrated.length === 1 && migrated[0].code === 'AB12' && formatRecentRoomAge('') === '',
+        'Los códigos recientes legacy en string[] deben seguir siendo compatibles.'
+      );
+      saveRecentRoomCode('K7X2', 'Ana');
+      const enriched = loadRecentRoomEntries();
+      assertCondition(
+        enriched[0].code === 'K7X2' &&
+          enriched[0].hostName === 'Ana' &&
+          formatRecentRoomAge(enriched[0].savedAt) === 'ahora',
+        'saveRecentRoomCode debe guardar anfitrión y fecha legible.'
+      );
+      assertCondition(
+        formatRecentRoomAge(new Date(Date.now() - 3 * 60000).toISOString()) === '3m',
+        'formatRecentRoomAge debe formatear minutos correctamente.'
+      );
+      safeLocalRemove('baliza_recent_room_codes_v1');
+
+      // 3. Lector de payload QR (URL con ?sala=, código directo e inválido)
+      assertCondition(
+        extractRoomCodeFromQrPayload('https://baliza-hunt.app/?sala=k7x2') === 'K7X2' &&
+          extractRoomCodeFromQrPayload('m4p9') === 'M4P9' &&
+          extractRoomCodeFromQrPayload('texto-no-valido-qr') === null,
+        'extractRoomCodeFromQrPayload debe extraer códigos desde URLs y códigos sueltos y descartar inválidos.'
+      );
+
+      // 4. Proyección geométrica de ruta en tarjeta resumen PNG
+      const box = { x: 100, y: 200, width: 600, height: 400, padding: 40 };
+      const projected = normalizeRouteToBox(
+        [
+          { lat: 39.4699, lng: -0.3763 },
+          { lat: 39.4725, lng: -0.3712 },
+          { lat: 39.4751, lng: -0.3690 },
+        ],
+        box
+      );
+      assertCondition(
+        projected.length === 3 &&
+          projected.every(
+            (pt) =>
+              pt.x >= box.x + 39 &&
+              pt.x <= box.x + box.width - 39 &&
+              pt.y >= box.y + 39 &&
+              pt.y <= box.y + box.height - 39
+          ) &&
+          projected[2].y < projected[0].y &&
+          normalizeRouteToBox([], box).length === 0,
+        'normalizeRouteToBox debe proyectar rutas dentro del recuadro con norte arriba y soportar listas vacías.'
+      );
+
+      // 5. Estado lobbyReadyMap limpio al guardar/cargar última configuración de sala
+      const rulesWithReady: RoomRules = {
+        ...DEFAULT_RULES,
+        lobbyReadyMap: { p1: true, p2: false },
+      };
+      saveLastRoomSetup(rulesWithReady);
+      const reloadedSetup = loadLastRoomSetup();
+      assertCondition(
+        reloadedSetup?.rules.lobbyReadyMap === undefined,
+        'saveLastRoomSetup debe limpiar lobbyReadyMap transitorio.'
+      );
+      clearLastRoomSetup();
+
+      return 'Preferencias QoL, QR parser, recientes enriquecidos, tarjeta PNG y lobbyReadyMap OK.';
+    }
+  );
+
+  await runCase(
+    'bots_streets_speed_stamina_ai',
+    'Bots en calles OSM, velocidad normal, resistencia finita e IA táctica',
+    () => {
+      // Construir una manzana rectangular con calle en U:
+      // Norte: (39.4700, -0.3760) -> (39.4700, -0.3752) -> (39.4709, -0.3752) -> (39.4709, -0.3760)
+      // Un buscador en la esquina inferior izquierda y un objetivo en la esquina superior izquierda
+      // NO pueden atravesar la manzana en línea recta; deben rodear por la calle del este.
+      const baseLat = 39.47;
+      const baseLng = -0.376;
+      const eastLng = -0.3755;
+      const northLat = 39.47065;
+      const westEndLng = -0.3766;
+
+      const streetGraph = buildStreetGraphFromWays(
+        [
+          {
+            id: 'calle_sur',
+            points: [
+              { id: 'sw', lat: baseLat, lng: baseLng },
+              { id: 'se', lat: baseLat, lng: eastLng },
+            ],
+          },
+          {
+            id: 'calle_este',
+            points: [
+              { id: 'se', lat: baseLat, lng: eastLng },
+              { id: 'ne', lat: northLat, lng: eastLng },
+            ],
+          },
+          {
+            id: 'calle_norte',
+            points: [
+              { id: 'ne', lat: northLat, lng: eastLng },
+              { id: 'nw', lat: northLat, lng: baseLng },
+            ],
+          },
+          {
+            id: 'calle_norte_ext',
+            points: [
+              { id: 'nw', lat: northLat, lng: baseLng },
+              { id: 'nw_west', lat: northLat, lng: westEndLng },
+            ],
+          },
+        ],
+        baseLat + 0.00032,
+        (baseLng + eastLng) / 2,
+        400
+      );
+      assertCondition(streetGraph !== null, 'Debe construir el grafo de calles conectado.');
+
+      const seekerId = 'bot_solo_seeker_test';
+      const hiderId = 'bot_solo_hider_test';
+      const roles: Record<string, PlayerRole> = {
+        [seekerId]: 'seeker',
+        [hiderId]: 'hider',
+      };
+
+      // 1. En fase de escondite (isHuntPhase: false), el buscador espera quieto
+      let vectors: Record<string, BotMotionVector> = {
+        [seekerId]: {
+          lat: baseLat,
+          lng: baseLng,
+          headingRad: 0,
+          speedMps: 0,
+          stamina: 1,
+        },
+        [hiderId]: {
+          lat: northLat,
+          lng: baseLng,
+          headingRad: Math.PI,
+          speedMps: BOT_WALK_SPEED_MPS,
+          stamina: 1,
+        },
+      };
+
+      const hideStep = stepBotVectors(
+        [seekerId, hiderId],
+        vectors,
+        { lat: baseLat, lng: baseLng },
+        { lat: baseLat + 0.00045, lng: baseLng },
+        350,
+        1.0,
+        false,
+        {
+          roles,
+          isHuntPhase: false,
+          streetGraph,
+          nowMs: 10000,
+        }
+      );
+      assertCondition(
+        hideStep.nextVectors[seekerId].speedMps === 0 &&
+          hideStep.nextVectors[seekerId].lastIntent === 'hold',
+        'El bot buscador debe permanecer quieto durante la fase de escondite.'
+      );
+
+      // 2. En fase de caza: el buscador persigue rodeando por la calle sin atajar por edificios
+      //    y con velocidad acotada + agotamiento de stamina tras sprint prolongado
+      let tMs = 20000;
+      let sawSprint = false;
+      let sawExhausted = false;
+      let maxObservedSpeed = 0;
+      let maxStreetErrorM = 0;
+
+      // Colocar objetivo fijo humano al noroeste para forzar rodeo largo y agotar resistencia
+      for (let tick = 0; tick < 30; tick++) {
+        tMs += 1000;
+        const step = stepBotVectors(
+          [seekerId],
+          { [seekerId]: vectors[seekerId] },
+          { lat: baseLat, lng: baseLng },
+          { lat: baseLat + 0.00045, lng: (baseLng + eastLng) / 2 },
+          350,
+          1.0,
+          false,
+          {
+            roles: { [seekerId]: 'seeker' },
+            isHuntPhase: true,
+            streetGraph,
+            humanPos: {
+              id: 'human_target',
+              lat: northLat,
+              lng: westEndLng,
+            },
+            nowMs: tMs,
+          }
+        );
+        const sVec = step.nextVectors[seekerId];
+        vectors[seekerId] = sVec;
+        maxObservedSpeed = Math.max(maxObservedSpeed, sVec.speedMps);
+
+        const snap = snapToStreet(streetGraph!, sVec.lat, sVec.lng);
+        assertCondition(snap !== null, 'Debe proyectarse a una calle válida.');
+        maxStreetErrorM = Math.max(maxStreetErrorM, snap!.distToStreetM);
+
+        if (sVec.isSprinting) {
+          sawSprint = true;
+        } else if (sawSprint && (sVec.stamina ?? 1) < 0.25) {
+          sawExhausted = true;
+        }
+      }
+
+      assertCondition(
+        maxStreetErrorM < 1.2,
+        `El bot debe mantenerse pegado a las calles (desviación máx: ${maxStreetErrorM.toFixed(2)}m).`
+      );
+      assertCondition(
+        maxObservedSpeed <= BOT_SPRINT_SPEED_MPS + 0.05 && maxObservedSpeed >= 3.0,
+        `La velocidad máxima debe ser humana (~${BOT_SPRINT_SPEED_MPS} m/s), observada ${maxObservedSpeed.toFixed(2)} m/s.`
+      );
+      assertCondition(
+        sawSprint && sawExhausted,
+        'El bot debe poder sprintar al perseguir y agotar resistencia tras varios segundos.'
+      );
+
+      // 3. Recuperación de resistencia al caminar/patrullar sin amenazas
+      const staminaBeforeRest = vectors[seekerId].stamina ?? 0;
+      for (let tick = 0; tick < 10; tick++) {
+        tMs += 1000;
+        const restStep = stepBotVectors(
+          [seekerId],
+          { [seekerId]: vectors[seekerId] },
+          { lat: baseLat, lng: baseLng },
+          { lat: baseLat + 0.00045, lng: (baseLng + eastLng) / 2 },
+          350,
+          1.0,
+          false,
+          {
+            roles: { [seekerId]: 'seeker' },
+            isHuntPhase: true,
+            streetGraph,
+            nowMs: tMs,
+          }
+        );
+        vectors[seekerId] = restStep.nextVectors[seekerId];
+      }
+      const staminaAfterRest = vectors[seekerId].stamina ?? 0;
+      assertCondition(
+        staminaAfterRest > staminaBeforeRest + 0.25,
+        `El bot debe recuperar resistencia al caminar tranquilo (${staminaBeforeRest.toFixed(2)} -> ${staminaAfterRest.toFixed(2)}).`
+      );
+
+      // 4. Fugitivo cerca de buscador huye sprintando por las calles
+      const hiderEscape = stepBotVectors(
+        [hiderId],
+        {
+          [hiderId]: {
+            lat: northLat,
+            lng: eastLng,
+            headingRad: Math.PI,
+            speedMps: BOT_WALK_SPEED_MPS,
+            stamina: 0.9,
+          },
+        },
+        { lat: northLat, lng: eastLng },
+        { lat: baseLat + 0.00045, lng: (baseLng + eastLng) / 2 },
+        350,
+        1.0,
+        false,
+        {
+          roles: { [hiderId]: 'hider', human_seeker: 'seeker' },
+          isHuntPhase: true,
+          streetGraph,
+          humanPos: {
+            id: 'human_seeker',
+            lat: baseLat + 0.00055,
+            lng: eastLng,
+          },
+          nowMs: 80000,
+        }
+      );
+      assertCondition(
+        hiderEscape.nextVectors[hiderId].lastIntent === 'escape' &&
+          hiderEscape.nextVectors[hiderId].isSprinting === true,
+        'Un bot fugitivo con amenaza cercana debe activar huida y sprint por calle.'
+      );
+
+      return 'Calles OSM estrictas, velocidad humana, stamina finita con recuperación e IA táctica OK.';
     }
   );
 

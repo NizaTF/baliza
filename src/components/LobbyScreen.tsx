@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   Bot,
   Check,
   Copy,
@@ -10,14 +11,20 @@ import {
   MoreVertical,
   Pencil,
   Play,
+  QrCode,
   Share2,
   SlidersHorizontal,
+  Stethoscope,
   Trash2,
   Unlock,
   X,
   Zap,
 } from 'lucide-react';
-import { startBackgroundKeepAlive } from '../lib/backgroundRunner';
+import {
+  getNotificationPermissionStatus,
+  requestBackgroundNotificationPermission,
+  startBackgroundKeepAlive,
+} from '../lib/backgroundRunner';
 import { sanitizeAvatarPhoto } from '../lib/avatarPhoto';
 import { formatLatencyMs, getLatencyColorClass } from '../lib/latency';
 import { getEquippedCosmetics, subscribePreferences } from '../lib/preferences';
@@ -30,9 +37,11 @@ import {
   PlayerRole,
   RoomRecord,
 } from '../types/game';
+import { PermissionsDiagnosticModal } from './PermissionsDiagnosticModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerCosmeticName } from './PlayerCosmeticName';
 import { ProfileCustomizer } from './ProfileCustomizer';
+import { RoomQrModal } from './RoomQrModal';
 import { RulesSummary } from './RulesSummary';
 
 interface LobbyScreenProps {
@@ -49,6 +58,7 @@ interface LobbyScreenProps {
   onKickPlayer: (targetPlayerId: string) => Promise<void>;
   onTransferHost: (nextHostId: string) => Promise<void>;
   onUpdateManualRoles: (manualRoles: Record<string, PlayerRole>) => Promise<void>;
+  onToggleReady?: () => Promise<void>;
   onEditRules: () => void;
   onStartMatch: () => Promise<void>;
   isStartingMatch?: boolean;
@@ -74,6 +84,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onKickPlayer,
   onTransferHost,
   onUpdateManualRoles,
+  onToggleReady,
   onEditRules,
   onStartMatch,
   isStartingMatch = false,
@@ -90,8 +101,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [draftProfile, setDraftProfile] = useState<PlayerProfile>(profile);
   const [savingProfile, setSavingProfile] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [readyBusy, setReadyBusy] = useState(false);
+  const [notifPerm, setNotifPerm] = useState(() =>
+    getNotificationPermissionStatus()
+  );
   const [menuPlayerId, setMenuPlayerId] = useState<string | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [showDiagnosticModal, setShowDiagnosticModal] = useState(false);
   const [myEquippedCosmetics, setMyEquippedCosmetics] = useState(() =>
     getEquippedCosmetics()
   );
@@ -139,6 +156,26 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     players.length >= 2 && !isStartingMatch && !isCountingDown;
   const isManualRoles = room.rules.roleAssignment === 'manual';
   const manualRoles = room.rules.manualRoles || {};
+  const readyMap = room.rules.lobbyReadyMap || {};
+  const isSelfReady = Boolean(readyMap[currentPlayerId]);
+  const readyCount = players.filter(
+    (p) => Boolean(readyMap[p.id]) || isBotPlayerId(p.id)
+  ).length;
+
+  const handleToggleReadyClick = async () => {
+    if (!onToggleReady || readyBusy) return;
+    setReadyBusy(true);
+    try {
+      await onToggleReady();
+    } finally {
+      setReadyBusy(false);
+    }
+  };
+
+  const handleEnableStartAlert = async () => {
+    const perm = await requestBackgroundNotificationPermission();
+    setNotifPerm(perm);
+  };
 
   const handleSetManualRole = async (targetId: string, role: PlayerRole) => {
     await onUpdateManualRoles({
@@ -288,6 +325,26 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               )}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              aria-label="Mostrar código QR de la sala"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <QrCode className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <span>QR</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowDiagnosticModal(true)}
+              aria-label="Comprobar permisos del móvil"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Stethoscope className="h-4 w-4 text-sky-600" aria-hidden="true" />
+              <span>Permisos</span>
+            </button>
+
             {isHost && (
               <button
                 type="button"
@@ -323,15 +380,24 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <MapPinOff className="h-4 w-4 text-rose-600 shrink-0" aria-hidden="true" />
             <span>Activa el GPS del móvil para poder jugar.</span>
           </span>
-          {onRecheckLocation && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void onRecheckLocation()}
-              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+              onClick={() => setShowDiagnosticModal(true)}
+              className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
             >
-              Comprobar GPS
+              Guía de permisos
             </button>
-          )}
+            {onRecheckLocation && (
+              <button
+                type="button"
+                onClick={() => void onRecheckLocation()}
+                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+              >
+                Comprobar GPS
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -343,11 +409,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
               Jugadores ({players.length})
             </h2>
-            {isManualRoles && (
-              <span className="text-xs font-medium text-slate-500">
-                Reparto manual
-              </span>
-            )}
+            <div className="flex items-center gap-2.5 text-xs font-medium text-slate-500">
+              {players.length >= 2 && (
+                <span className="font-mono tabular-nums text-emerald-700">
+                  {readyCount}/{players.length} listos
+                </span>
+              )}
+              {isManualRoles && <span>Reparto manual</span>}
+            </div>
           </div>
 
           <ul className="divide-y divide-slate-100">
@@ -407,6 +476,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                             )}
                           {locationGuardEnabled && locStatus === 'disabled' && (
                             <span className="text-rose-600"> · Sin GPS</span>
+                          )}
+                          {(Boolean(readyMap[player.id]) || isBotPlayerId(player.id)) && (
+                            <span className="font-semibold text-emerald-700">
+                              {' · '}Listo ✓
+                            </span>
                           )}
                         </p>
                       </div>
@@ -520,6 +594,29 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           </div>
 
           <div className="space-y-2.5 border-t border-slate-100 pt-4">
+            {onToggleReady && !isCountingDown && (
+              <button
+                type="button"
+                disabled={readyBusy}
+                onClick={() => void handleToggleReadyClick()}
+                className={`flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
+                  isSelfReady
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <Check
+                  className={`h-4 w-4 ${
+                    isSelfReady ? 'text-emerald-600' : 'text-slate-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {isSelfReady ? 'Estoy listo ✓ (pulsa para quitar)' : 'Marcar «Estoy listo»'}
+                </span>
+              </button>
+            )}
+
             {isHost ? (
               <>
                 <button
@@ -538,9 +635,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   </span>
                 </button>
 
-                {players.length < 2 && (
+                {players.length < 2 ? (
                   <p className="text-center text-xs text-slate-500">
                     Falta al menos 1 jugador más ({players.length}/2)
+                  </p>
+                ) : (
+                  <p className="text-center text-xs text-slate-500 font-mono tabular-nums">
+                    {readyCount} de {players.length} jugadores listos
                   </p>
                 )}
 
@@ -568,8 +669,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     )} s!`
                   : players.length < 2
                   ? 'Esperando a que entre al menos 1 amigo más.'
-                  : 'Listo. Esperando a que el anfitrión empiece.'}
+                  : `${readyCount}/${players.length} listos · Esperando a que el anfitrión empiece.`}
               </p>
+            )}
+
+            {notifPerm === 'default' && (
+              <button
+                type="button"
+                onClick={() => void handleEnableStartAlert()}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100/70 transition-colors"
+              >
+                <Bell className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                <span>Avisarme al empezar si salgo de la app</span>
+              </button>
             )}
 
             {sandboxUnlocked && isHost && onAddBots && onRemoveBots && (
@@ -701,6 +813,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {showQrModal && (
+        <RoomQrModal
+          roomCode={room.code}
+          shareUrl={getShareUrl()}
+          onClose={() => setShowQrModal(false)}
+        />
+      )}
+
+      {showDiagnosticModal && (
+        <PermissionsDiagnosticModal
+          onClose={() => setShowDiagnosticModal(false)}
+        />
       )}
     </div>
   );

@@ -11,10 +11,32 @@ import {
 import { safeLocalGet, safeLocalSet } from './safeStorage';
 import { distanceMeters, VALENCIA_CENTER } from './zones';
 
+import {
+  advanceAlongStreetRoute,
+  findNearestStreetNodeId,
+  findStreetPath,
+  pickStreetEscapeTargetNode,
+  pickStreetPatrolTargetNode,
+  snapToStreet,
+  StreetGraph,
+} from './botStreetGraph';
+
 const SECRET_UNLOCK_KEY = 'baliza_secret_sandbox_v1';
 const FORCE_LOCAL_KEY = 'baliza_force_local_db_v1';
 
 const BOT_PREFIX = 'bot_solo_';
+
+// Velocidades humanas realistas en entorno urbano (m/s)
+export const BOT_WALK_SPEED_MPS = 1.4; // ~5.0 km/h paso normal
+export const BOT_JOG_SPEED_MPS = 2.15; // ~7.7 km/h trote sostenido
+export const BOT_SPRINT_SPEED_MPS = 3.45; // ~12.4 km/h carrera urbana (con límite de resistencia)
+export const BOT_TIRED_SPEED_MPS = 1.2; // ~4.3 km/h recuperando aliento
+
+const STAMINA_DRAIN_PER_SEC = 0.068; // ~14.7 s de sprint continuo máximo
+const STAMINA_RECOVER_WALK_PER_SEC = 0.072; // ~13.9 s de recuperación caminando
+const STAMINA_RECOVER_JOG_PER_SEC = 0.02;
+const STAMINA_RECOVER_REST_PER_SEC = 0.095;
+const SPRINT_RESUME_THRESHOLD = 0.34;
 
 export const BOT_TEMPLATES: ReadonlyArray<{
   name: string;
@@ -126,6 +148,13 @@ export interface BotMotionVector {
   lng: number;
   headingRad: number;
   speedMps: number;
+  stamina?: number; // 0..1
+  isSprinting?: boolean;
+  routeNodeIds?: string[];
+  routeTargetId?: string;
+  recentNodeIds?: string[];
+  lastIntent?: 'hold' | 'chase' | 'escape' | 'beacon' | 'storm' | 'patrol';
+  replanAtMs?: number;
 }
 
 export interface BotIntelligenceContext {
@@ -141,6 +170,9 @@ export interface BotIntelligenceContext {
     cloakActive?: boolean;
   } | null;
   extractionBeacon?: ExtractionBeacon | null;
+  beaconUnlocked?: boolean;
+  streetGraph?: StreetGraph | null;
+  requireStreetGraph?: boolean;
   isHuntPhase?: boolean;
   nowMs?: number;
 }
@@ -157,9 +189,14 @@ function geoBearingRad(
   return Math.atan2(dy, dx);
 }
 
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
 /**
  * Inicializa o actualiza las posiciones virtuales de los bots dentro de la zona segura.
- * En fase de caza, los bots buscadores persiguen objetivos/señuelos y los fugitivos esquivan o van hacia la Baliza.
+ * Cuando hay grafo de calles OSM, los bots caminan/corren exclusivamente por las calles a velocidades humanas
+ * con resistencia (stamina) finita para sprintar, esquivar buscadores o perseguir objetivos.
  */
 export function stepBotVectors(
   botIds: string[],
@@ -177,6 +214,7 @@ export function stepBotVectors(
   const nextVectors: Record<string, BotMotionVector> = {};
   const payloads: PlayerLocationPayload[] = [];
   const now = intelligence?.nowMs ?? Date.now();
+  const clampedDt = Math.max(0.2, Math.min(2.5, dtSec));
   const baseLat = anchor?.lat || safeCenter?.lat || VALENCIA_CENTER.lat;
   const baseLng = anchor?.lng || safeCenter?.lng || VALENCIA_CENTER.lng;
   const metersPerDegLat = 111320;
@@ -193,6 +231,10 @@ export function stepBotVectors(
   );
   const human = intelligence?.humanPos ?? null;
   const isHunt = Boolean(intelligence?.isHuntPhase);
+  const streetGraph = intelligence?.streetGraph ?? null;
+  const requireStreetGraph = Boolean(intelligence?.requireStreetGraph);
+  const beacon = intelligence?.extractionBeacon ?? null;
+  const beaconUnlocked = Boolean(intelligence?.beaconUnlocked ?? Boolean(beacon));
 
   // Construir lista de posiciones actuales conocidas antes de mover cada bot
   const knownPositions: Record<string, { lat: number; lng: number }> = {};
@@ -208,36 +250,107 @@ export function stepBotVectors(
     knownPositions[human.id] = { lat: human.lat, lng: human.lng };
   }
 
+  const activeSeekerBotIds = botIds.filter(
+    (id) => (roles[id] ?? 'hider') === 'seeker' && !caughtMap[id]
+  );
+
   botIds.forEach((botId, index) => {
     const prev = currentVectors[botId];
+    const myRole = roles[botId] ?? 'hider';
+
     let lat: number;
     let lng: number;
     let headingRad: number;
     let speedMps: number;
+    let stamina =
+      prev && typeof prev.stamina === 'number' ? clamp01(prev.stamina) : 1;
+    let isSprinting = Boolean(prev?.isSprinting);
+    let routeNodeIds = prev?.routeNodeIds ? [...prev.routeNodeIds] : [];
+    let routeTargetId = prev?.routeTargetId;
+    let recentNodeIds = prev?.recentNodeIds ? [...prev.recentNodeIds] : [];
+    let lastIntent = prev?.lastIntent ?? 'patrol';
+    let replanAtMs = prev?.replanAtMs ?? 0;
 
     if (!prev || nearAnchor) {
       const angle = ((index * 137.5) % 360) * (Math.PI / 180);
       const spreadM = nearAnchor
         ? 18 + (index % 4) * 11
         : Math.min(Math.max(35, safeRadiusM * 0.45), 40 + index * 22);
-      lat = baseLat + (Math.sin(angle) * spreadM) / metersPerDegLat;
-      lng = baseLng + (Math.cos(angle) * spreadM) / metersPerDegLng;
-      headingRad = angle + Math.PI / 2;
-      speedMps = 2.6 + (index % 3) * 0.9;
-    } else {
-      const myRole = roles[botId] ?? 'hider';
-      headingRad = prev.headingRad + (Math.random() - 0.5) * 0.7;
-      speedMps = prev.speedMps;
+      let spawnLat = baseLat + (Math.sin(angle) * spreadM) / metersPerDegLat;
+      let spawnLng = baseLng + (Math.cos(angle) * spreadM) / metersPerDegLng;
 
-      if (isHunt && myRole === 'seeker') {
-        // Buscador bot: perseguir al fugitivo no oculto más cercano o a un señuelo activo
-        let bestTarget: { lat: number; lng: number; dist: number } | null = null;
-        const considerTarget = (latVal: number, lngVal: number) => {
-          const d = distanceMeters(prev.lat, prev.lng, latVal, lngVal);
-          if (!bestTarget || d < bestTarget.dist) {
-            bestTarget = { lat: latVal, lng: lngVal, dist: d };
-          }
-        };
+      if (streetGraph) {
+        const snapped = snapToStreet(streetGraph, spawnLat, spawnLng);
+        if (snapped) {
+          spawnLat = snapped.lat;
+          spawnLng = snapped.lng;
+          recentNodeIds = [snapped.nearestNodeId];
+        }
+      }
+
+      lat = spawnLat;
+      lng = spawnLng;
+      headingRad = angle + Math.PI / 2;
+      speedMps = BOT_WALK_SPEED_MPS + (index % 3) * 0.08;
+      stamina = 1;
+      isSprinting = false;
+      routeNodeIds = [];
+      routeTargetId = undefined;
+      replanAtMs = 0;
+    } else {
+      // Si el grafo de calles terminó de cargar después del spawn inicial, alinear bot a la calle más cercana
+      let curLat = prev.lat;
+      let curLng = prev.lng;
+      let currentSnap = streetGraph
+        ? snapToStreet(streetGraph, curLat, curLng)
+        : null;
+      if (currentSnap && currentSnap.distToStreetM > 1.5) {
+        curLat = currentSnap.lat;
+        curLng = currentSnap.lng;
+        currentSnap = streetGraph ? snapToStreet(streetGraph, curLat, curLng) : null;
+        routeNodeIds = [];
+        routeTargetId = undefined;
+      }
+
+      const distFromSafe = distanceMeters(
+        curLat,
+        curLng,
+        safeCenter.lat,
+        safeCenter.lng
+      );
+
+      // 1. Determinar intención táctica, objetivo y si conviene sprintar o reservar energía
+      let intent: NonNullable<BotMotionVector['lastIntent']> = 'patrol';
+      let targetPoint: { lat: number; lng: number } | null = null;
+      let threatPoint: { lat: number; lng: number; dist: number } | null = null;
+      let wantsSprint = false;
+      let desiredBaseSpeed = BOT_WALK_SPEED_MPS + (index % 3) * 0.07;
+
+      if (distFromSafe > safeRadiusM * 0.85) {
+        intent = 'storm';
+        targetPoint = { lat: safeCenter.lat, lng: safeCenter.lng };
+        wantsSprint = distFromSafe > safeRadiusM * 0.94;
+        desiredBaseSpeed = wantsSprint ? BOT_SPRINT_SPEED_MPS : BOT_JOG_SPEED_MPS;
+      } else if (!isHunt && intelligence?.isHuntPhase === false) {
+        if (myRole === 'seeker') {
+          // En fase de escondite, el buscador espera quieto o patrulla muy despacio
+          intent = 'hold';
+          desiredBaseSpeed = 0;
+        } else {
+          // Los fugitivos aprovechan para alejarse por las calles a trote moderado
+          intent = 'patrol';
+          desiredBaseSpeed = BOT_JOG_SPEED_MPS;
+          wantsSprint = stamina > 0.6;
+        }
+      } else if (isHunt && myRole === 'seeker') {
+        // Buscador inteligente: busca fugitivos visibles / señuelos, repartiendo presión si hay varios buscadores
+        const candidates: Array<{
+          id: string;
+          lat: number;
+          lng: number;
+          dist: number;
+          isDecoy: boolean;
+        }> = [];
 
         Object.entries(knownPositions).forEach(([pid, pos]) => {
           if (pid === botId) return;
@@ -249,88 +362,350 @@ export function stepBotVectors(
           if (human && pid === human.id && (human.isStill || human.cloakActive)) {
             return;
           }
-          considerTarget(pos.lat, pos.lng);
+          candidates.push({
+            id: pid,
+            lat: pos.lat,
+            lng: pos.lng,
+            dist: distanceMeters(curLat, curLng, pos.lat, pos.lng),
+            isDecoy: false,
+          });
         });
 
         activeDecoys.forEach((decoy) => {
-          considerTarget(decoy.lat, decoy.lng);
+          candidates.push({
+            id: decoy.id,
+            lat: decoy.lat,
+            lng: decoy.lng,
+            dist: distanceMeters(curLat, curLng, decoy.lat, decoy.lng),
+            isDecoy: true,
+          });
         });
 
-        const chosenTarget = bestTarget as {
-          lat: number;
-          lng: number;
-          dist: number;
-        } | null;
-        if (chosenTarget) {
-          const targetAngle = geoBearingRad(
-            prev.lat,
-            prev.lng,
-            chosenTarget.lat,
-            chosenTarget.lng,
-            metersPerDegLng
-          );
-          headingRad = targetAngle + (Math.random() - 0.5) * 0.28;
-          speedMps = 3.5 + (index % 3) * 0.45;
+        candidates.sort((a, b) => a.dist - b.dist);
+        const seekerOrderIdx = Math.max(0, activeSeekerBotIds.indexOf(botId));
+        const chosen =
+          candidates.length > 1 && seekerOrderIdx % 2 === 1
+            ? candidates[1]
+            : candidates[0] ?? null;
+
+        if (chosen) {
+          intent = 'chase';
+          targetPoint = { lat: chosen.lat, lng: chosen.lng };
+          if (chosen.dist <= 135) {
+            wantsSprint = true;
+            desiredBaseSpeed = BOT_SPRINT_SPEED_MPS;
+          } else {
+            desiredBaseSpeed = BOT_JOG_SPEED_MPS;
+          }
+        } else if (beacon && beaconUnlocked && seekerOrderIdx % 2 === 1) {
+          // Si no ve fugitivos, un buscador vigila la baliza activa
+          intent = 'beacon';
+          targetPoint = { lat: beacon.lat, lng: beacon.lng };
+          desiredBaseSpeed = BOT_JOG_SPEED_MPS;
+        } else {
+          intent = 'patrol';
+          desiredBaseSpeed = BOT_WALK_SPEED_MPS + (index % 2) * 0.12;
         }
       } else if (isHunt && myRole === 'hider') {
-        // Fugitivo bot: huir si hay un buscador cerca, o avanzar hacia la Baliza si está disponible
+        // Fugitivo inteligente: evalúa amenaza más cercana, zona segura y baliza
         let nearestSeeker: { lat: number; lng: number; dist: number } | null = null;
-        Object.entries(knownPositions).forEach(([pid, pos]) => {
-          if (pid === botId || (roles[pid] ?? 'hider') !== 'seeker') return;
-          const d = distanceMeters(prev.lat, prev.lng, pos.lat, pos.lng);
+        for (const [pid, pos] of Object.entries(knownPositions)) {
+          if (pid === botId || (roles[pid] ?? 'hider') !== 'seeker') continue;
+          const d = distanceMeters(curLat, curLng, pos.lat, pos.lng);
           if (!nearestSeeker || d < nearestSeeker.dist) {
             nearestSeeker = { lat: pos.lat, lng: pos.lng, dist: d };
           }
-        });
+        }
 
-        const threat = nearestSeeker as {
-          lat: number;
-          lng: number;
-          dist: number;
-        } | null;
-        if (threat && threat.dist < 95) {
-          const awayAngle =
-            geoBearingRad(
-              prev.lat,
-              prev.lng,
-              threat.lat,
-              threat.lng,
-              metersPerDegLng
-            ) + Math.PI;
-          headingRad = awayAngle + (Math.random() - 0.5) * 0.45;
-          speedMps = 3.4 + (index % 2) * 0.4;
-        } else if (intelligence?.extractionBeacon && index % 2 === 0) {
-          const b = intelligence.extractionBeacon;
-          const distBeacon = distanceMeters(prev.lat, prev.lng, b.lat, b.lng);
-          if (distBeacon > b.radiusM * 0.8) {
-            headingRad =
-              geoBearingRad(prev.lat, prev.lng, b.lat, b.lng, metersPerDegLng) +
-              (Math.random() - 0.5) * 0.55;
-            speedMps = 2.9;
+        if (nearestSeeker && nearestSeeker.dist < 68) {
+          threatPoint = nearestSeeker;
+          intent = 'escape';
+          wantsSprint = true;
+          desiredBaseSpeed = BOT_SPRINT_SPEED_MPS;
+        } else if (nearestSeeker && nearestSeeker.dist < 115) {
+          threatPoint = nearestSeeker;
+          intent = 'escape';
+          desiredBaseSpeed = BOT_JOG_SPEED_MPS;
+        } else if (beacon && beaconUnlocked) {
+          const distBeacon = distanceMeters(curLat, curLng, beacon.lat, beacon.lng);
+          if (distBeacon > beacon.radiusM * 0.75) {
+            intent = 'beacon';
+            targetPoint = { lat: beacon.lat, lng: beacon.lng };
+            wantsSprint = distBeacon < 50 && stamina >= 0.5;
+            desiredBaseSpeed = wantsSprint
+              ? BOT_SPRINT_SPEED_MPS
+              : BOT_JOG_SPEED_MPS;
+          } else {
+            // Ya dentro de la baliza, mantener posición prudente recuperando energía
+            intent = 'hold';
+            desiredBaseSpeed = 0.6;
           }
+        } else {
+          intent = 'patrol';
+          desiredBaseSpeed = BOT_WALK_SPEED_MPS;
         }
       }
 
-      const stepM = speedMps * Math.max(0.2, Math.min(2.5, dtSec));
-      lat = prev.lat + (Math.sin(headingRad) * stepM) / metersPerDegLat;
-      lng = prev.lng + (Math.cos(headingRad) * stepM) / metersPerDegLng;
+      // 2. Gestión de resistencia (stamina) con histéresis para no oscilar cada segundo
+      if (wantsSprint && desiredBaseSpeed >= BOT_SPRINT_SPEED_MPS - 0.1) {
+        if (isSprinting && stamina > 0.03) {
+          isSprinting = true;
+        } else if (!isSprinting && stamina >= SPRINT_RESUME_THRESHOLD) {
+          isSprinting = true;
+        } else {
+          isSprinting = false;
+        }
+      } else {
+        isSprinting = false;
+      }
 
-      const distFromSafe = distanceMeters(lat, lng, safeCenter.lat, safeCenter.lng);
-      const maxAllow = Math.max(25, safeRadiusM * 0.86);
-      if (distFromSafe > maxAllow) {
-        headingRad = geoBearingRad(
+      if (isSprinting) {
+        speedMps = BOT_SPRINT_SPEED_MPS - (index % 3) * 0.08;
+        stamina = clamp01(stamina - STAMINA_DRAIN_PER_SEC * clampedDt);
+        if (stamina <= 0.03) {
+          isSprinting = false;
+        }
+      } else if (wantsSprint && stamina < SPRINT_RESUME_THRESHOLD) {
+        // Sin suficiente energía para sprintar: bajar a paso rápido/recuperación
+        speedMps = BOT_TIRED_SPEED_MPS + stamina * 0.8;
+        stamina = clamp01(stamina + STAMINA_RECOVER_WALK_PER_SEC * clampedDt);
+      } else if (desiredBaseSpeed <= 0.4) {
+        speedMps = desiredBaseSpeed;
+        stamina = clamp01(stamina + STAMINA_RECOVER_REST_PER_SEC * clampedDt);
+      } else if (desiredBaseSpeed <= BOT_WALK_SPEED_MPS + 0.25) {
+        speedMps = desiredBaseSpeed;
+        stamina = clamp01(stamina + STAMINA_RECOVER_WALK_PER_SEC * clampedDt);
+      } else {
+        speedMps = desiredBaseSpeed;
+        stamina = clamp01(stamina + STAMINA_RECOVER_JOG_PER_SEC * clampedDt);
+      }
+
+      const stepM = speedMps * clampedDt;
+
+      // 3. Mover estrictamente por calles cuando existe StreetGraph
+      if (streetGraph && currentSnap) {
+        if (stepM <= 0.05) {
+          lat = curLat;
+          lng = curLng;
+          headingRad = prev.headingRad;
+        } else {
+          const safeBoundsOpt = {
+            lat: safeCenter.lat,
+            lng: safeCenter.lng,
+            maxRadiusM: Math.max(30, safeRadiusM * 0.84),
+          };
+          const avoidOpt =
+            myRole === 'hider' && threatPoint
+              ? { lat: threatPoint.lat, lng: threatPoint.lng, radiusM: 75 }
+              : null;
+
+          const intentChanged = intent !== lastIntent;
+          const needsNewRoute =
+            routeNodeIds.length === 0 || intentChanged || now >= replanAtMs;
+
+          if (needsNewRoute) {
+            let goalNodeId: string | null = null;
+            if (intent === 'escape' && threatPoint) {
+              goalNodeId = pickStreetEscapeTargetNode(
+                streetGraph,
+                currentSnap.nearestNodeId,
+                threatPoint,
+                safeCenter,
+                safeRadiusM,
+                recentNodeIds
+              );
+            } else if (
+              (intent === 'chase' || intent === 'beacon' || intent === 'storm') &&
+              targetPoint
+            ) {
+              goalNodeId = findNearestStreetNodeId(
+                streetGraph,
+                targetPoint.lat,
+                targetPoint.lng
+              );
+            } else {
+              goalNodeId = pickStreetPatrolTargetNode(
+                streetGraph,
+                currentSnap.nearestNodeId,
+                safeCenter,
+                safeRadiusM,
+                recentNodeIds,
+                index
+              );
+            }
+
+            if (goalNodeId) {
+              const path = findStreetPath(
+                streetGraph,
+                currentSnap.nearestNodeId,
+                goalNodeId,
+                {
+                  avoidPos: avoidOpt,
+                  safeBoundary: safeBoundsOpt,
+                }
+              );
+              if (path.length > 0) {
+                routeTargetId = goalNodeId;
+                const startNode = streetGraph.nodes[path[0]];
+                const dToStart = startNode
+                  ? distanceMeters(curLat, curLng, startNode.lat, startNode.lng)
+                  : 0;
+                const alreadyOnFirstSegment =
+                  path.length > 1 &&
+                  (dToStart <= 1.2 || path[1] === currentSnap.edgeEndNodeId);
+                routeNodeIds = alreadyOnFirstSegment ? path.slice(1) : path;
+              }
+            }
+
+            replanAtMs =
+              routeNodeIds.length === 0
+                ? now + 450
+                : now +
+                  (intent === 'chase' || intent === 'escape'
+                    ? 2400
+                    : intent === 'storm'
+                    ? 3000
+                    : 4500);
+          }
+
+          if (routeNodeIds.length > 0) {
+            const moved = advanceAlongStreetRoute(
+              streetGraph,
+              curLat,
+              curLng,
+              routeNodeIds,
+              stepM,
+              prev.headingRad
+            );
+            lat = moved.lat;
+            lng = moved.lng;
+            headingRad = moved.headingRad;
+            routeNodeIds = moved.remainingRoute;
+            if (moved.reachedNodeIds.length > 0) {
+              recentNodeIds = [
+                ...recentNodeIds,
+                ...moved.reachedNodeIds,
+              ].slice(-6);
+            }
+          } else if (
+            intent === 'chase' &&
+            targetPoint &&
+            distanceMeters(curLat, curLng, targetPoint.lat, targetPoint.lng) <= 28
+          ) {
+            // Acercamiento final sobre el mismo tramo de calle más próximo al objetivo
+            const targetSnap = snapToStreet(
+              streetGraph,
+              targetPoint.lat,
+              targetPoint.lng
+            );
+            const sameSegment =
+              targetSnap &&
+              ((targetSnap.nearestNodeId === currentSnap.nearestNodeId &&
+                targetSnap.edgeEndNodeId === currentSnap.edgeEndNodeId) ||
+                (targetSnap.nearestNodeId === currentSnap.edgeEndNodeId &&
+                  targetSnap.edgeEndNodeId === currentSnap.nearestNodeId));
+            if (targetSnap && sameSegment) {
+              const dSnap = distanceMeters(
+                curLat,
+                curLng,
+                targetSnap.lat,
+                targetSnap.lng
+              );
+              const moveRatio = dSnap > 0.2 ? Math.min(1, stepM / dSnap) : 1;
+              lat = curLat + (targetSnap.lat - curLat) * moveRatio;
+              lng = curLng + (targetSnap.lng - curLng) * moveRatio;
+              headingRad = geoBearingRad(
+                curLat,
+                curLng,
+                targetSnap.lat,
+                targetSnap.lng,
+                metersPerDegLng
+              );
+            } else {
+              lat = curLat;
+              lng = curLng;
+              headingRad = prev.headingRad;
+            }
+          } else {
+            lat = curLat;
+            lng = curLng;
+            headingRad = prev.headingRad;
+          }
+        }
+      } else if (requireStreetGraph) {
+        // Sin grafo de calles aún cargado: mantener bot inmóvil para evitar que atraviese edificios
+        lat = curLat;
+        lng = curLng;
+        headingRad = prev.headingRad;
+        speedMps = 0;
+        isSprinting = false;
+        intent = 'hold';
+      } else {
+        // Respaldo libre (exclusivo de tests unitarios sin grafo)
+        headingRad = prev.headingRad + (Math.random() - 0.5) * 0.45;
+        if (intent === 'chase' || intent === 'beacon' || intent === 'storm') {
+          if (targetPoint) {
+            headingRad =
+              geoBearingRad(
+                curLat,
+                curLng,
+                targetPoint.lat,
+                targetPoint.lng,
+                metersPerDegLng
+              ) + (Math.random() - 0.5) * 0.22;
+          }
+        } else if (intent === 'escape' && threatPoint) {
+          headingRad =
+            geoBearingRad(
+              curLat,
+              curLng,
+              threatPoint.lat,
+              threatPoint.lng,
+              metersPerDegLng
+            ) +
+            Math.PI +
+            (Math.random() - 0.5) * 0.35;
+        }
+
+        lat = curLat + (Math.sin(headingRad) * stepM) / metersPerDegLat;
+        lng = curLng + (Math.cos(headingRad) * stepM) / metersPerDegLng;
+
+        const nextDistSafe = distanceMeters(
           lat,
           lng,
           safeCenter.lat,
-          safeCenter.lng,
-          metersPerDegLng
+          safeCenter.lng
         );
-        lat = prev.lat + (Math.sin(headingRad) * stepM) / metersPerDegLat;
-        lng = prev.lng + (Math.cos(headingRad) * stepM) / metersPerDegLng;
+        const maxAllow = Math.max(25, safeRadiusM * 0.86);
+        if (nextDistSafe > maxAllow) {
+          headingRad = geoBearingRad(
+            curLat,
+            curLng,
+            safeCenter.lat,
+            safeCenter.lng,
+            metersPerDegLng
+          );
+          lat = curLat + (Math.sin(headingRad) * stepM) / metersPerDegLat;
+          lng = curLng + (Math.cos(headingRad) * stepM) / metersPerDegLng;
+        }
       }
+
+      lastIntent = intent;
     }
 
-    nextVectors[botId] = { lat, lng, headingRad, speedMps };
+    nextVectors[botId] = {
+      lat,
+      lng,
+      headingRad,
+      speedMps,
+      stamina,
+      isSprinting,
+      routeNodeIds,
+      routeTargetId,
+      recentNodeIds,
+      lastIntent,
+      replanAtMs,
+    };
     const distZone = distanceMeters(lat, lng, safeCenter.lat, safeCenter.lng);
     payloads.push({
       playerId: botId,
@@ -342,6 +717,8 @@ export function stepBotVectors(
       updatedAt: now,
       locationStatus: 'active',
       locationDisabled: false,
+      speedMps,
+      isStill: speedMps < 0.45,
     });
   });
 
