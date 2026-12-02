@@ -736,6 +736,45 @@
   -webkit-text-fill-color: transparent;
 }
 
+/* 10b. Frecuencia Estática — fósforo verde radio con barrido de señal */
+.baliza-name-radio {
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  will-change: background-position, filter;
+  transform: translateZ(0);
+  background: linear-gradient(
+    115deg,
+    #065f46 0%,
+    #10b981 36%,
+    #bef264 50%,
+    #059669 64%,
+    #0f766e 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 5px rgba(16, 185, 129, 0.35));
+  animation: baliza-shimmer 2.6s linear infinite;
+}
+
+:root[data-theme="dark"] .baliza-name-radio {
+  background: linear-gradient(
+    115deg,
+    #34d399 0%,
+    #a7f3d0 38%,
+    #ecfccb 50%,
+    #2dd4bf 64%,
+    #10b981 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
 /* 11. Estudio Platino (100% personalizable por el usuario; fallback prismático) */
 .baliza-name-platinum {
   display: inline-block;

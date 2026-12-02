@@ -5,6 +5,7 @@ import {
   recordAbilityUsed,
   recordMatchOutcome,
   resetAchievementsForTests,
+  resetAllAchievements,
 } from './achievements';
 import {
   ALL_COSMETICS,
@@ -71,6 +72,12 @@ import {
   shouldDecoyBeVisibleOnMap,
   shouldPlayerBeVisibleOnMap,
 } from './spectator';
+import {
+  computeRadioSignalQuality,
+  resolveVoiceChannel,
+  VoiceCallManager,
+  VoiceCallSnapshot,
+} from './voiceCall';
 import {
   computeModifierCountdowns,
   formatModifierCountdownChip,
@@ -609,22 +616,24 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
 
   await runCase(
     'presets_and_achievements',
-    'Presets extremos y 20 Logros tryhard',
+    'Presets extremos y 21 Logros tryhard',
     () => {
-      assertCondition(BUILT_IN_PRESETS.length >= 8, 'Debe incluir los presets integrados rediseñados.');
+      assertCondition(BUILT_IN_PRESETS.length >= 9, 'Debe incluir los presets integrados rediseñados y el de Radio.');
       const noStop = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_no_stop');
       const blackout = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_blackout');
       const paparazzi = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_paparazzi');
       const pandemic = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_pandemic_zero');
       const stealthOps = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_stealth_ops');
+      const radioOps = BUILT_IN_PRESETS.find((p) => p.id === 'builtin_radio_ops');
       assertCondition(
         Boolean(noStop?.rules.modifiers.antiCampEliminate) &&
           Boolean(blackout?.rules.modifiers.fogEnabled) &&
           (blackout?.rules.modifiers.fogRadiusM ?? 999) <= 50 &&
           Boolean(paparazzi?.rules.modifiers.hunterPhotoEnabled) &&
           Boolean(pandemic?.rules.modifiers.infectionModeEnabled) &&
-          Boolean(stealthOps?.rules.modifiers.stealthStillEnabled),
-        'Todos los presets extremos deben tener sus reglas activas (Pulso Fantasma <= 50 m).'
+          Boolean(stealthOps?.rules.modifiers.stealthStillEnabled) &&
+          Boolean(radioOps?.rules.modifiers.radioModeEnabled),
+        'Todos los presets extremos deben tener sus reglas activas (Pulso Fantasma <= 50 m y Radio).'
       );
 
       const listAfterSave = saveCustomPreset('Preset Test Auto', DEFAULT_RULES);
@@ -643,9 +652,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       assertCondition(
-        ACHIEVEMENT_CATALOG.length === 20 &&
+        ACHIEVEMENT_CATALOG.length === 21 &&
           !ACHIEVEMENT_CATALOG.some((a) => a.id === 'first_match' || a.id === 'survivor'),
-        'El catálogo debe tener exactamente 20 logros tryhard sin logros antiguos.'
+        'El catálogo debe tener exactamente 21 logros tryhard sin logros antiguos.'
       );
 
       const prevAchievementsBackup = safeLocalGet('baliza_achievements_v2');
@@ -692,21 +701,78 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           hadFastDoubleInfection: true,
           hadTechHunterCatch: true,
           trailEnabled: true,
+          radioModeEnabled: true,
+          usedVoiceCall: true,
         });
         assertCondition(
           res2.newlyUnlocked.some((a) => a.id === 'patient_zero_solo') &&
             res2.newlyUnlocked.some((a) => a.id === 'contract_triple') &&
             res2.newlyUnlocked.some((a) => a.id === 'double_infection_fast') &&
-            res2.newlyUnlocked.some((a) => a.id === 'tech_hunter'),
-          'Debe desbloquear Paciente Cero Absoluto, Sicario Implacable, Brotes en Cadena y Cazador Tecnológico.'
+            res2.newlyUnlocked.some((a) => a.id === 'tech_hunter') &&
+            res2.newlyUnlocked.some((a) => a.id === 'radio_operator'),
+          'Debe desbloquear Paciente Cero Absoluto, Sicario Implacable, Brotes en Cadena, Cazador Tecnológico y Frecuencia Limpia.'
         );
 
         const loaded = loadStatsAndAchievements();
         const plat = loaded.achievements.find((a) => a.id === 'platinum_master');
         assertCondition(
-          Boolean(plat && !plat.unlocked && plat.current < 19),
-          'El Platino solo se desbloquea al completar los otros 19 logros.'
+          Boolean(plat && !plat.unlocked && plat.current < 20),
+          'El Platino solo se desbloquea al completar los otros 20 logros.'
         );
+
+        // Verificar que el modo debug no suma ni desbloquea logros
+        const matchesBeforeDebug = loaded.stats.matchesPlayed;
+        const abilitiesBeforeDebug = loaded.stats.abilitiesUsed;
+        const debugAbilityRes = recordAbilityUsed({ isDebugMode: true });
+        const debugMatchRes = recordMatchOutcome({
+          matchKey: `test_debug_ignored_${Date.now()}`,
+          didWin: true,
+          myRole: 'hider',
+          winReason: 'time_expired',
+          metersWalked: 5000,
+          catchesByMe: 0,
+          infectionsByMe: 0,
+          activatedBeaconByMe: false,
+          contractsCompletedByMe: 0,
+          fogEnabled: true,
+          fogRadiusM: 40,
+          radarEnabled: false,
+          isDebugMode: true,
+        });
+        assertCondition(
+          debugAbilityRes.length === 0 &&
+            debugMatchRes.newlyUnlocked.length === 0 &&
+            loadStatsAndAchievements().stats.matchesPlayed === matchesBeforeDebug &&
+            loadStatsAndAchievements().stats.abilitiesUsed === abilitiesBeforeDebug,
+          'El modo debug no debe contar ni desbloquear logros.'
+        );
+
+        // Verificar reseteo completo de logros y estadísticas
+        resetAllAchievements();
+        const afterReset = loadStatsAndAchievements();
+        assertCondition(
+          afterReset.stats.matchesPlayed === 0 &&
+            afterReset.stats.wins === 0 &&
+            afterReset.achievements.every((a) => !a.unlocked),
+          'resetAllAchievements debe reiniciar logros y estadísticas a cero.'
+        );
+
+        // Restaurar progreso de la prueba para continuar las validaciones de cosméticos
+        recordAbilityUsed();
+        recordMatchOutcome({
+          matchKey: `test_reseed_${Date.now()}`,
+          didWin: true,
+          myRole: 'hider',
+          winReason: 'time_expired',
+          metersWalked: 1350,
+          catchesByMe: 0,
+          infectionsByMe: 0,
+          activatedBeaconByMe: false,
+          contractsCompletedByMe: 0,
+          antiCampEliminate: true,
+          hadAntiCampWarning: false,
+          pocketCompassRatio: 0.8,
+        });
 
         const missingRewards = ACHIEVEMENT_CATALOG.filter(
           (a) => getCosmeticsForAchievement(a.id).length === 0
@@ -715,9 +781,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         assertCondition(
           missingRewards.length === 0 &&
             !hasTitle &&
-            ALL_COSMETICS.length === 21 &&
+            ALL_COSMETICS.length === 22 &&
             getCosmeticsForAchievement('platinum_master').length === 2,
-          'Todos los 20 logros deben otorgar color de texto o efecto de icono (Platino ambos).'
+          'Todos los 21 logros deben otorgar color de texto o efecto de icono (Platino ambos).'
         );
 
         const unlockedIds = new Set(
@@ -839,7 +905,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           'Al volver a activar el modo debug se restauran los cosméticos guardados.'
         );
 
-        return `${BUILT_IN_PRESETS.length} presets, ${loaded.achievements.filter((a) => a.unlocked).length}/20 logros y ${ALL_COSMETICS.length} cosméticos validados.`;
+        return `${BUILT_IN_PRESETS.length} presets, ${loaded.achievements.filter((a) => a.unlocked).length}/21 logros y ${ALL_COSMETICS.length} cosméticos validados.`;
       } finally {
         if (prevAchievementsBackup !== null) {
           safeLocalSet('baliza_achievements_v2', prevAchievementsBackup);
@@ -1580,6 +1646,107 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       return 'Formatos .txt, .md y .json generados y verificados.';
+    }
+  );
+
+  await runCase(
+    'voice_call_and_radio',
+    'Llamada por equipos, transición al pillar y Modo Radio por distancia',
+    async () => {
+      assertCondition(
+        resolveVoiceChannel({
+          myRole: 'hider',
+          isEliminated: false,
+          isSpectator: false,
+          radioModeEnabled: false,
+          radioAudience: 'team',
+        }) === 'hiders' &&
+          resolveVoiceChannel({
+            myRole: 'seeker',
+            isEliminated: false,
+            isSpectator: false,
+            radioModeEnabled: false,
+            radioAudience: 'team',
+          }) === 'seekers' &&
+          resolveVoiceChannel({
+            myRole: 'hider',
+            isEliminated: true,
+            isSpectator: true,
+            radioModeEnabled: true,
+            radioAudience: 'all',
+          }) === null &&
+          resolveVoiceChannel({
+            myRole: 'hider',
+            isEliminated: false,
+            isSpectator: false,
+            radioModeEnabled: true,
+            radioAudience: 'all',
+          }) === 'all',
+        'El canal de voz debe separar equipos, desaparecer al ser eliminado/espectador y soportar Radio global.'
+      );
+
+      const nearSignal = computeRadioSignalQuality(20, 45, 240);
+      const midSignal = computeRadioSignalQuality(130, 45, 240);
+      const farSignal = computeRadioSignalQuality(320, 45, 240);
+      assertCondition(
+        nearSignal.tier === 'clear' &&
+          nearSignal.noiseLevel === 0 &&
+          nearSignal.clarity === 1 &&
+          midSignal.noiseLevel > 0 &&
+          midSignal.clarity < 1 &&
+          farSignal.tier === 'static' &&
+          farSignal.noiseLevel > midSignal.noiseLevel &&
+          farSignal.gain < nearSignal.gain &&
+          farSignal.lowpassHz < nearSignal.lowpassHz,
+        'En Modo Radio, el audio cercano debe ser nítido y degradarse con estática y filtro al aumentar la distancia.'
+      );
+
+      let latestSnap: VoiceCallSnapshot | null = null;
+      const mgr = new VoiceCallManager({
+        roomId: 'test_voice_room',
+        playerId: 'human_1',
+        playerName: 'Tester',
+        radioModeEnabled: true,
+        radioClearRangeM: 45,
+        radioMaxRangeM: 240,
+        onSnapshot: (s) => {
+          latestSnap = s;
+        },
+      });
+      const joined = await mgr.join('hiders', { allowNoMic: true });
+      mgr.setSimulatedPeers([
+        { playerId: 'bot_1', name: 'Bot Alpha', role: 'hider', channel: 'hiders' },
+      ]);
+      mgr.updatePositions(
+        { lat: VALENCIA_CENTER.lat, lng: VALENCIA_CENTER.lng },
+        {
+          bot_1: {
+            playerId: 'bot_1',
+            lat: VALENCIA_CENTER.lat + 0.00175,
+            lng: VALENCIA_CENTER.lng,
+            accuracy: 5,
+            inStorm: false,
+            stormExposed: false,
+            updatedAt: Date.now(),
+          },
+        }
+      );
+      const farSpeech = mgr.triggerSimulatedSpeech('bot_1');
+      const snapAfterSim = latestSnap as VoiceCallSnapshot | null;
+      mgr.destroy();
+
+      assertCondition(
+        joined &&
+          Boolean(snapAfterSim?.joined) &&
+          snapAfterSim?.hasMic === false &&
+          snapAfterSim?.peers.length === 1 &&
+          snapAfterSim?.peers[0]?.isSimulated === true &&
+          Boolean(snapAfterSim?.activeSpeech?.line) &&
+          Boolean(farSpeech && farSpeech.signal.tier !== 'clear' && farSpeech.signal.noiseLevel > 0.1),
+        'VoiceCallManager debe permitir escucha sin micro, listar bots simulados, emitir frase activa y degradar su voz según distancia.'
+      );
+
+      return 'Canales de llamada, corte/cambio de bando, bots de voz debug y curva de señal radio OK.';
     }
   );
 

@@ -29,6 +29,8 @@ export interface ZonesConfig {
 export type MatchWinner = 'seekers' | 'hiders';
 export type MatchWinReason = 'all_caught' | 'time_expired' | 'beacon_extracted';
 export type LocationGuardStatus = 'active' | 'disabled' | 'unsupported';
+export type RadioAudience = 'team' | 'all';
+export type VoiceChannelId = 'hiders' | 'seekers' | 'all';
 
 export interface ExtractionBeacon {
   lat: number;
@@ -75,6 +77,7 @@ export interface MatchPathPoint {
   lat: number;
   lng: number;
   tSec: number;
+  hidden?: boolean;
 }
 
 export interface PlayerRecapRoute {
@@ -155,6 +158,10 @@ export interface RoomModifiers {
   contractHuntEnabled?: boolean;
   abilitiesEnabled?: boolean;
   abilitiesPerPlayer?: number;
+  radioModeEnabled?: boolean;
+  radioAudience?: RadioAudience;
+  radioClearRangeM?: number;
+  radioMaxRangeM?: number;
   testJoystickEnabled?: boolean;
   testJoystickDefaultSpeed?: 'walk' | 'run' | 'fast';
 }
@@ -398,6 +405,10 @@ export const DEFAULT_RULES: RoomRules = {
     contractHuntEnabled: false,
     abilitiesEnabled: true,
     abilitiesPerPlayer: 2,
+    radioModeEnabled: false,
+    radioAudience: 'team',
+    radioClearRangeM: 45,
+    radioMaxRangeM: 240,
     testJoystickEnabled: false,
     testJoystickDefaultSpeed: 'run',
   },

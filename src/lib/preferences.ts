@@ -1,5 +1,8 @@
 import { PlayerCosmetics } from '../types/game';
-import { loadStatsAndAchievements } from './achievements';
+import {
+  loadStatsAndAchievements,
+  subscribeAchievements,
+} from './achievements';
 import {
   sanitizeEquippedCosmetics,
   sanitizePlatinumAvatarCustomization,
@@ -8,7 +11,7 @@ import {
 import { safeLocalGet, safeLocalSet } from './safeStorage';
 import { isSecretSandboxUnlocked } from './soloSandbox';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.4.0';
 export const APP_AUTHOR = 'NizaTF';
 export const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/nizatf';
 
@@ -209,6 +212,33 @@ export function subscribePreferences(
     listeners.delete(listener);
   };
 }
+
+subscribeAchievements(() => {
+  if (isSecretSandboxUnlocked()) return;
+  const prefs = loadPreferences();
+  const { achievements } = loadStatsAndAchievements();
+  const unlockedIds = new Set(
+    achievements.filter((a) => a.unlocked).map((a) => a.id)
+  );
+  const reconciled = sanitizeEquippedCosmetics(
+    prefs.equippedCosmetics,
+    unlockedIds,
+    false
+  );
+  const changed =
+    reconciled.nameEffectId !== prefs.equippedCosmetics.nameEffectId ||
+    reconciled.avatarEffectId !== prefs.equippedCosmetics.avatarEffectId ||
+    Boolean(reconciled.platinumName) !== Boolean(prefs.equippedCosmetics.platinumName) ||
+    Boolean(reconciled.platinumAvatar) !== Boolean(prefs.equippedCosmetics.platinumAvatar);
+  if (changed) {
+    const updated: AppPreferences = {
+      ...prefs,
+      equippedCosmetics: reconciled,
+    };
+    safeLocalSet(PREFS_STORAGE_KEY, JSON.stringify(updated));
+    listeners.forEach((cb) => cb(updated));
+  }
+});
 
 export function getMapTileSpec(_style?: MapTileStyle): {
   url: string;

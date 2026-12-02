@@ -41,6 +41,13 @@ export const RulesSummary: React.FC<RulesSummaryProps> = ({
       );
     }
     if (m?.hotColdEnabled) labels.push('🌡️ Frío/Caliente');
+    if (m?.radioModeEnabled) {
+      labels.push(
+        (m.radioAudience ?? 'team') === 'all'
+          ? '📻 Radio (Todos)'
+          : '📻 Radio (Equipos)'
+      );
+    }
     if (m?.panicEndgameEnabled) labels.push('⚡ Recta final');
     if (sandboxUnlocked && (m?.testJoystickEnabled ?? false)) {
       labels.push('🕹️ Mando virtual');

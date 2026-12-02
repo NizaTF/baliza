@@ -1,9 +1,11 @@
-import React, { useMemo } from 'react';
-import { Award, CheckCircle2, Flame, Footprints, Gift, Trophy, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Award, CheckCircle2, Flame, Footprints, Gift, RotateCcw, Trophy, X } from 'lucide-react';
 import {
   ACHIEVEMENT_CATEGORY_LABELS,
   AchievementCategory,
   loadStatsAndAchievements,
+  resetAllAchievements,
+  subscribeAchievements,
 } from '../lib/achievements';
 import {
   cosmeticKindLabel,
@@ -25,8 +27,25 @@ const CATEGORY_ORDER: AchievementCategory[] = [
 export const AchievementsModal: React.FC<AchievementsModalProps> = ({
   onClose,
 }) => {
-  const { stats, achievements } = useMemo(() => loadStatsAndAchievements(), []);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+
+  useEffect(
+    () => subscribeAchievements(() => setRefreshTick((v) => v + 1)),
+    []
+  );
+
+  const { stats, achievements } = useMemo(
+    () => loadStatsAndAchievements(),
+    [refreshTick]
+  );
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
+  const hasAnyProgress =
+    unlockedCount > 0 ||
+    stats.matchesPlayed > 0 ||
+    stats.totalMeters > 0 ||
+    stats.abilitiesUsed > 0;
 
   return (
     <div
@@ -88,6 +107,61 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
               <p className="text-[11px] font-medium text-slate-500">Mejor racha</p>
             </div>
           </div>
+
+          {resetNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+              {resetNotice}
+            </div>
+          )}
+
+          {confirmingReset ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/90 p-3.5 space-y-2.5">
+              <p className="text-xs font-semibold text-rose-900">
+                ¿Seguro que quieres resetear todos tus logros y estadísticas a 0? Esta acción no se puede deshacer.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAllAchievements();
+                    setConfirmingReset(false);
+                    setResetNotice('Logros y estadísticas reiniciados a 0.');
+                    setRefreshTick((v) => v + 1);
+                  }}
+                  className="min-h-[34px] rounded-lg bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700"
+                >
+                  Sí, resetear todo
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+              <span className="text-xs text-slate-500">
+                {hasAnyProgress
+                  ? 'Las partidas en modo debug no cuentan.'
+                  : 'Sin progreso acumulado (modo debug excluido).'}
+              </span>
+              <button
+                type="button"
+                disabled={!hasAnyProgress}
+                onClick={() => {
+                  setResetNotice(null);
+                  setConfirmingReset(true);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Resetear logros</span>
+              </button>
+            </div>
+          )}
 
           {/* Logros agrupados por categoría */}
           <div className="space-y-5">

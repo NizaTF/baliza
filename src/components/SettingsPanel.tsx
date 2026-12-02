@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Award, Check, Coffee, ExternalLink, Lock, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
 import { AchievementsModal } from './AchievementsModal';
-import { loadStatsAndAchievements } from '../lib/achievements';
+import {
+  loadStatsAndAchievements,
+  subscribeAchievements,
+} from '../lib/achievements';
 import {
   AVATAR_EFFECT_COSMETICS,
   CosmeticKind,
@@ -116,13 +119,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   });
   const armedUntilRef = useRef<number>(0);
 
+  const [achievementsVersion, setAchievementsVersion] = useState(0);
+
   useEffect(() => subscribePreferences(setPrefs), []);
   useEffect(() => subscribeSecretSandbox(setDebugUnlockAll), []);
+  useEffect(
+    () => subscribeAchievements(() => setAchievementsVersion((v) => v + 1)),
+    []
+  );
 
   const unlockedAchievementIds = useMemo(() => {
     const { achievements } = loadStatsAndAchievements();
     return new Set(achievements.filter((a) => a.unlocked).map((a) => a.id));
-  }, [localAchievementsOpen]);
+  }, [localAchievementsOpen, achievementsVersion]);
 
   const equippedCosmetics = useMemo(
     () =>

@@ -2510,3 +2510,67 @@ export function playUndoEliminationChime(): void {
     });
   });
 }
+
+/**
+ * Pitido de conexión al entrar en la llamada de voz o canal de radio.
+ */
+export function playVoiceCallJoinSound(isRadio = false): void {
+  withSfxContext(0.36, (ctx, master, now) => {
+    if (isRadio) {
+      playSoftHat(ctx, master, now, 0.28, 0.05);
+      emitSimpleTone(ctx, master, now + 0.04, 987.77, 0.09, 'square', 0.24);
+      emitSimpleTone(ctx, master, now + 0.12, 1318.51, 0.14, 'triangle', 0.32);
+    } else {
+      emitSimpleTone(ctx, master, now, 587.33, 0.09, 'triangle', 0.32);
+      emitSimpleTone(ctx, master, now + 0.07, 880.0, 0.15, 'triangle', 0.34);
+    }
+  });
+}
+
+/**
+ * Pitido descendente al colgar o cerrar una llamada de voz.
+ */
+export function playVoiceCallLeaveSound(isRadio = false): void {
+  withSfxContext(0.34, (ctx, master, now) => {
+    if (isRadio) {
+      emitSimpleTone(ctx, master, now, 880.0, 0.07, 'square', 0.2);
+      playSoftHat(ctx, master, now + 0.06, 0.25, 0.06);
+    } else {
+      emitSimpleTone(ctx, master, now, 659.25, 0.09, 'triangle', 0.28);
+      emitSimpleTone(ctx, master, now + 0.075, 440.0, 0.15, 'triangle', 0.26);
+    }
+  });
+}
+
+/**
+ * Aviso sonoro de llamada cuando pillan a un compañero o cambias al canal de cazadores.
+ */
+export function playVoiceAllyCaughtSound(switchedToSeekers = false): void {
+  withSfxContext(0.44, (ctx, master, now) => {
+    // Tono de corte / caída de línea
+    emitSimpleTone(ctx, master, now, 698.46, 0.11, 'square', 0.26, 440);
+    emitSimpleTone(ctx, master, now + 0.12, 349.23, 0.15, 'sawtooth', 0.24, 220);
+    playSoftHat(ctx, master, now + 0.24, 0.22, 0.07);
+    if (switchedToSeekers) {
+      // Reconexión rápida al canal de Buscadores
+      emitSimpleTone(ctx, master, now + 0.34, 523.25, 0.1, 'triangle', 0.34);
+      emitSimpleTone(ctx, master, now + 0.44, 783.99, 0.18, 'triangle', 0.38);
+    }
+  });
+}
+
+/**
+ * Roger beep / squelch de walkie-talkie al pulsar o soltar el micro en Modo Radio.
+ */
+export function playRadioSquelchSound(kind: 'tx_start' | 'tx_end'): void {
+  withSfxContext(0.28, (ctx, master, now) => {
+    if (kind === 'tx_start') {
+      playSoftHat(ctx, master, now, 0.24, 0.035);
+      emitSimpleTone(ctx, master, now + 0.025, 1174.66, 0.065, 'square', 0.22);
+    } else {
+      emitSimpleTone(ctx, master, now, 1046.5, 0.055, 'triangle', 0.24);
+      emitSimpleTone(ctx, master, now + 0.055, 783.99, 0.075, 'triangle', 0.22);
+      playSoftHat(ctx, master, now + 0.11, 0.2, 0.045);
+    }
+  });
+}

@@ -27,6 +27,8 @@ export interface RecommendedSettings {
   hotColdNearM: number;
   panicWindowSec: number;
   panicPingIntervalSec: number;
+  radioClearRangeM: number;
+  radioMaxRangeM: number;
 }
 
 export function getRecommendedSettings(rawPlayerCount: number): RecommendedSettings {
@@ -75,6 +77,8 @@ export function getRecommendedSettings(rawPlayerCount: number): RecommendedSetti
     hotColdNearM: n <= 4 ? 25 : n <= 9 ? 35 : 50,
     panicWindowSec: n <= 5 ? 45 : 60,
     panicPingIntervalSec: n <= 5 ? 10 : 15,
+    radioClearRangeM: n <= 4 ? 35 : n <= 9 ? 45 : 60,
+    radioMaxRangeM: n <= 4 ? 180 : n <= 9 ? 240 : 340,
   };
 }
 
@@ -138,6 +142,8 @@ export function applyRecommendedToRules(
       hotColdNearM: rec.hotColdNearM,
       panicWindowSec: rec.panicWindowSec,
       panicPingIntervalSec: rec.panicPingIntervalSec,
+      radioClearRangeM: rec.radioClearRangeM,
+      radioMaxRangeM: rec.radioMaxRangeM,
     },
   };
 }

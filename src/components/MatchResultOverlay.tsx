@@ -54,6 +54,8 @@ export interface MatchAchievementContext {
   pocketCompassRatio?: number;
   trailEnabled?: boolean;
   hotColdEnabled?: boolean;
+  radioModeEnabled?: boolean;
+  usedVoiceCall?: boolean;
 }
 
 interface MatchResultOverlayProps {
@@ -78,6 +80,7 @@ interface MatchResultOverlayProps {
   rouletteDurationMs?: number;
   playerCosmetics?: Record<string, PlayerCosmetics>;
   achievementContext?: MatchAchievementContext;
+  isDebugMode?: boolean;
   onEndMatch: () => Promise<void>;
   onDismiss: () => void;
 }
@@ -193,6 +196,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   rouletteDurationMs = 0,
   playerCosmetics = {},
   achievementContext = {},
+  isDebugMode = false,
   onEndMatch,
   onDismiss,
 }) => {
@@ -294,6 +298,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       hadFastDoubleInfection,
       caughtLastHiderByMe,
       ...achievementContext,
+      isDebugMode,
     });
     if (newlyUnlocked.length > 0) {
       setUnlockedAchievements(newlyUnlocked);
@@ -315,6 +320,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
     effectiveInitialSeekers,
     matchDurationSec,
     achievementContext,
+    isDebugMode,
   ]);
 
   const bannerWord = useMemo(
@@ -1012,6 +1018,12 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 )}
                 <span>{reasonText}</span>
               </div>
+
+              {isDebugMode && (
+                <div className="rounded-xl border border-violet-200 bg-violet-50/80 px-3.5 py-2 text-xs font-semibold text-violet-900">
+                  🧪 Partida en modo debug: no cuenta para logros ni estadísticas.
+                </div>
+              )}
 
               {unlockedAchievements.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 space-y-1.5">

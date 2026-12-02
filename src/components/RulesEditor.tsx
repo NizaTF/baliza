@@ -178,6 +178,7 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
     if (m.antiCampEnabled) count++;
     if (m.hotColdEnabled) count++;
     if (m.panicEndgameEnabled) count++;
+    if (m.radioModeEnabled) count++;
     if (sandboxUnlocked && (m.testJoystickEnabled ?? false)) count++;
     return count;
   }, [draft, sandboxUnlocked]);
@@ -1139,6 +1140,114 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                       }))
                     }
                   />
+                </ExtraRuleRow>
+
+                <ExtraRuleRow
+                  emoji="📻"
+                  title="Modo Radio (Walkie-Talkie)"
+                  description="Las llamadas de voz suenan nítidas de cerca y con estática realista al alejarse."
+                  checked={Boolean(draft.modifiers.radioModeEnabled)}
+                  ariaLabel="Alternar modo radio"
+                  onToggle={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      modifiers: {
+                        ...prev.modifiers,
+                        radioModeEnabled: !prev.modifiers.radioModeEnabled,
+                      },
+                    }))
+                  }
+                >
+                  <div className="space-y-3">
+                    <div>
+                      <span className="text-xs font-semibold text-slate-900">
+                        Quién se escucha en la radio
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            {
+                              id: 'team',
+                              label: 'Solo por equipos',
+                              hint: 'Fugitivos con fugitivos y cazadores aparte',
+                            },
+                            {
+                              id: 'all',
+                              label: 'Todos en la frecuencia',
+                              hint: 'Cazadores y fugitivos se oyen por distancia',
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            (draft.modifiers.radioAudience ?? 'team') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  modifiers: {
+                                    ...prev.modifiers,
+                                    radioAudience: opt.id,
+                                  },
+                                }))
+                              }
+                              className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                                active
+                                  ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <p className="text-xs font-bold">{opt.label}</p>
+                              <p className="mt-0.5 text-[10px] text-slate-500">
+                                {opt.hint}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <UnboundedNumberField
+                        id="mod-radio-clear"
+                        label="Señal limpia sin interferencias"
+                        value={draft.modifiers.radioClearRangeM ?? 45}
+                        unit="m"
+                        step={5}
+                        min={5}
+                        recommendedValue={rec.radioClearRangeM}
+                        onChange={(m) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            modifiers: {
+                              ...prev.modifiers,
+                              radioClearRangeM: m,
+                            },
+                          }))
+                        }
+                      />
+                      <UnboundedNumberField
+                        id="mod-radio-max"
+                        label="Alcance máximo antes de estática"
+                        value={draft.modifiers.radioMaxRangeM ?? 240}
+                        unit="m"
+                        step={20}
+                        min={20}
+                        recommendedValue={rec.radioMaxRangeM}
+                        onChange={(m) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            modifiers: {
+                              ...prev.modifiers,
+                              radioMaxRangeM: m,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
                 </ExtraRuleRow>
               </div>
             </section>

@@ -75,14 +75,14 @@ function formatDistanceMeters(meters: number): string {
 function getPointsAtTime(
   points: MatchPathPoint[],
   tSec: number
-): Array<{ lat: number; lng: number }> {
+): Array<{ lat: number; lng: number; hidden: boolean }> {
   if (points.length === 0) return [];
-  const result: Array<{ lat: number; lng: number }> = [];
+  const result: Array<{ lat: number; lng: number; hidden: boolean }> = [];
 
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
     if (pt.tSec <= tSec) {
-      result.push({ lat: pt.lat, lng: pt.lng });
+      result.push({ lat: pt.lat, lng: pt.lng, hidden: Boolean(pt.hidden) });
     } else {
       const prev = points[i - 1];
       if (prev && pt.tSec > prev.tSec) {
@@ -93,6 +93,7 @@ function getPointsAtTime(
         result.push({
           lat: prev.lat + (pt.lat - prev.lat) * ratio,
           lng: prev.lng + (pt.lng - prev.lng) * ratio,
+          hidden: Boolean(prev.hidden),
         });
       }
       break;
@@ -100,6 +101,34 @@ function getPointsAtTime(
   }
 
   return result;
+}
+
+function groupPointsByHidden(
+  pts: Array<{ lat: number; lng: number; hidden: boolean }>
+): Array<{ hidden: boolean; points: Array<{ lat: number; lng: number }> }> {
+  if (pts.length < 2) return [];
+  const segments: Array<{
+    hidden: boolean;
+    points: Array<{ lat: number; lng: number }>;
+  }> = [];
+  let currentHidden = pts[0].hidden;
+  let currentPts: Array<{ lat: number; lng: number }> = [
+    { lat: pts[0].lat, lng: pts[0].lng },
+  ];
+
+  for (let i = 1; i < pts.length; i++) {
+    const pt = pts[i];
+    currentPts.push({ lat: pt.lat, lng: pt.lng });
+    if (pt.hidden !== currentHidden && i < pts.length - 1) {
+      segments.push({ hidden: currentHidden, points: currentPts });
+      currentHidden = pt.hidden;
+      currentPts = [{ lat: pt.lat, lng: pt.lng }];
+    }
+  }
+  if (currentPts.length >= 2) {
+    segments.push({ hidden: currentHidden, points: currentPts });
+  }
+  return segments;
 }
 
 function resolveEventTimestampSec(
@@ -411,68 +440,63 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
           : baseHiderColor;
 
       if (visiblePts.length >= 2) {
-        if (isInfectedNow && typeof infectTSec === 'number') {
-          const prePts = getPointsAtTime(route.points, infectTSec);
-          const postPts = [
-            ...(prePts.length > 0 ? [prePts[prePts.length - 1]] : []),
-            ...route.points
-              .filter((pt) => pt.tSec > infectTSec && pt.tSec <= sampleT)
-              .map((pt) => ({ lat: pt.lat, lng: pt.lng })),
-            visiblePts[visiblePts.length - 1],
-          ];
-          if (prePts.length >= 2) {
+        const drawLeafletSegments = (
+          pts: Array<{ lat: number; lng: number; hidden: boolean }>,
+          color: string,
+          forceDashed: boolean,
+          baseOpacity: number
+        ) => {
+          const segments = groupPointsByHidden(pts);
+          segments.forEach((seg) => {
+            const segOpacity = seg.hidden
+              ? Math.min(baseOpacity, 0.36)
+              : baseOpacity;
+            const segOutlineOpacity = seg.hidden ? 0.32 : isEliminatedNow ? 0.55 : 0.85;
             L.polyline(
-              prePts.map((pt) => [pt.lat, pt.lng] as [number, number]),
+              seg.points.map((pt) => [pt.lat, pt.lng] as [number, number]),
               {
                 color: '#ffffff',
                 weight: 6.5,
-                opacity: 0.85,
+                opacity: segOutlineOpacity,
                 interactive: false,
               }
             ).addTo(routesGroup);
             L.polyline(
-              prePts.map((pt) => [pt.lat, pt.lng] as [number, number]),
+              seg.points.map((pt) => [pt.lat, pt.lng] as [number, number]),
               {
-                color: baseHiderColor,
+                color,
                 weight: 4,
-                opacity: 0.92,
+                dashArray: forceDashed || seg.hidden ? '5, 6' : undefined,
+                opacity: segOpacity,
                 interactive: false,
               }
             ).addTo(routesGroup);
-          }
-          if (postPts.length >= 2) {
-            L.polyline(
-              postPts.map((pt) => [pt.lat, pt.lng] as [number, number]),
-              {
-                color: '#E11D48',
-                weight: 4,
-                dashArray: '6, 5',
-                opacity: 0.92,
-                interactive: false,
-              }
-            ).addTo(routesGroup);
-          }
-        } else {
-          L.polyline(
-            visiblePts.map((pt) => [pt.lat, pt.lng] as [number, number]),
-            {
-              color: '#ffffff',
-              weight: 6.5,
-              opacity: isEliminatedNow ? 0.55 : 0.85,
-              interactive: false,
-            }
-          ).addTo(routesGroup);
+          });
+        };
 
-          L.polyline(
-            visiblePts.map((pt) => [pt.lat, pt.lng] as [number, number]),
-            {
-              color: isEliminatedNow ? '#64748B' : baseColor,
-              weight: 4,
-              dashArray: isEliminatedNow ? '4, 6' : undefined,
-              opacity: isEliminatedNow ? 0.72 : 0.92,
-              interactive: false,
-            }
-          ).addTo(routesGroup);
+        if (isInfectedNow && typeof infectTSec === 'number') {
+          const prePts = getPointsAtTime(route.points, infectTSec);
+          const postRaw = route.points
+            .filter((pt) => pt.tSec > infectTSec && pt.tSec <= sampleT)
+            .map((pt) => ({
+              lat: pt.lat,
+              lng: pt.lng,
+              hidden: Boolean(pt.hidden),
+            }));
+          const postPts = [
+            ...(prePts.length > 0 ? [prePts[prePts.length - 1]] : []),
+            ...postRaw,
+            visiblePts[visiblePts.length - 1],
+          ];
+          drawLeafletSegments(prePts, baseHiderColor, false, 0.92);
+          drawLeafletSegments(postPts, '#E11D48', true, 0.92);
+        } else {
+          drawLeafletSegments(
+            visiblePts,
+            isEliminatedNow ? '#64748B' : baseColor,
+            isEliminatedNow,
+            isEliminatedNow ? 0.72 : 0.92
+          );
         }
       }
 
@@ -488,6 +512,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
       }).addTo(routesGroup);
 
       const headPt = visiblePts[visiblePts.length - 1];
+      const isHiddenNow = !isEliminatedNow && Boolean(headPt.hidden);
       if (!isEliminatedNow) {
         activeCoords.push([headPt.lat, headPt.lng]);
       }
@@ -532,15 +557,16 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
         ? `<img src="${escapeHtml(safePhoto)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
         : safeEmoji;
 
+      const markerOpacity = isHiddenNow ? '0.35' : isEliminatedNow ? '0.88' : '1';
+      const markerBorderStyle = isHiddenNow ? 'dashed' : 'solid';
+
       const markerIcon = L.divIcon({
         className: 'baliza-recap-marker',
-        html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);opacity:${
-          isEliminatedNow ? '0.88' : '1'
-        };">
+        html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);opacity:${markerOpacity};">
           <div style="display:flex;align-items:center;justify-content:center;overflow:hidden;width:30px;height:30px;border-radius:10px;background:${
             isEliminatedNow ? '#09090B' : '#ffffff'
-          };border:2.5px solid #09090B;box-shadow:2px 2px 0 0 ${activeAccent};font-size:15px;">${statusBadge}</div>
-          <span style="margin-top:3px;padding:1px 6px;border-radius:6px;background:#09090B;border:1.5px solid ${activeAccent};color:#ffffff;font-size:9px;font-weight:800;white-space:nowrap;">${safeName}${
+          };border:2.5px ${markerBorderStyle} #09090B;box-shadow:2px 2px 0 0 ${activeAccent};font-size:15px;">${statusBadge}</div>
+          <span style="margin-top:3px;padding:1px 6px;border-radius:6px;background:#09090B;border:1.5px ${markerBorderStyle} ${activeAccent};color:#ffffff;font-size:9px;font-weight:800;white-space:nowrap;">${safeName}${
           isEliminatedNow ? ' · 💀' : isInfectedNow ? ' · 🧟' : ''
         }</span>
         </div>`,
@@ -957,19 +983,40 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
           ctx.restore();
         };
 
+        const drawSegmentedCanvas = (
+          pts: Array<{ lat: number; lng: number; hidden: boolean }>,
+          color: string,
+          forceDashed: boolean,
+          baseAlpha: number
+        ) => {
+          groupPointsByHidden(pts).forEach((seg) => {
+            drawStrokeSegment(
+              seg.points,
+              color,
+              forceDashed || seg.hidden,
+              seg.hidden ? Math.min(baseAlpha, 0.35) : baseAlpha
+            );
+          });
+        };
+
         if (isInfectedNow && typeof infectT === 'number') {
           const prePts = getPointsAtTime(route.points, infectT);
+          const postRaw = route.points
+            .filter((pt) => pt.tSec > infectT && pt.tSec <= sampleT)
+            .map((pt) => ({
+              lat: pt.lat,
+              lng: pt.lng,
+              hidden: Boolean(pt.hidden),
+            }));
           const postPts = [
             ...(prePts.length > 0 ? [prePts[prePts.length - 1]] : []),
-            ...route.points
-              .filter((pt) => pt.tSec > infectT && pt.tSec <= sampleT)
-              .map((pt) => ({ lat: pt.lat, lng: pt.lng })),
+            ...postRaw,
             visiblePts[visiblePts.length - 1],
           ];
-          drawStrokeSegment(prePts, baseHiderColor, false, 1);
-          drawStrokeSegment(postPts, '#F43F5E', true, 1);
+          drawSegmentedCanvas(prePts, baseHiderColor, false, 1);
+          drawSegmentedCanvas(postPts, '#F43F5E', true, 1);
         } else {
-          drawStrokeSegment(
+          drawSegmentedCanvas(
             visiblePts,
             isEliminatedNow ? '#64748B' : baseColor,
             isEliminatedNow,
@@ -978,6 +1025,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
         }
 
         const head = visiblePts[visiblePts.length - 1];
+        const isHiddenNow = !isEliminatedNow && Boolean(head.hidden);
         const hc = project(head.lat, head.lng);
         const accent = isEliminatedNow
           ? '#64748B'
@@ -1005,7 +1053,10 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
         }
 
         ctx.save();
-        ctx.globalAlpha = isEliminatedNow ? 0.88 : 1;
+        ctx.globalAlpha = isHiddenNow ? 0.35 : isEliminatedNow ? 0.88 : 1;
+        if (isHiddenNow) {
+          ctx.setLineDash([4, 3]);
+        }
         ctx.fillStyle = isEliminatedNow ? '#09090B' : '#0F172A';
         ctx.strokeStyle = accent;
         ctx.lineWidth = 3;
@@ -1013,6 +1064,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
         ctx.arc(hc.x, hc.y, 16, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+        ctx.setLineDash([]);
 
         ctx.font = '16px sans-serif';
         ctx.textAlign = 'center';
@@ -1104,7 +1156,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
       ctx.font = '12px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(
-        `Jugadores: ${players.length} · 💀 Eliminado · 🧟 Infectado · Morado = Tormenta`,
+        `Jugadores: ${players.length} · 💀 Eliminado · 🧟 Infectado · 👻 Transparente = No visible`,
         SIZE / 2,
         SIZE - 17
       );
@@ -1322,10 +1374,15 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
 
       {/* Jugadores y distancia */}
       <div className="space-y-2 max-h-[24vh] overflow-y-auto pr-1">
-        <p className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-          <Footprints className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-          <span>Toca un jugador para ocultar o mostrar su ruta</span>
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
+          <p className="flex items-center gap-1.5">
+            <Footprints className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+            <span>Toca un jugador para ocultar o mostrar su ruta</span>
+          </p>
+          <span className="text-[11px] text-slate-400">
+            👻 Transparente = no visible
+          </span>
+        </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {players.map((p) => {

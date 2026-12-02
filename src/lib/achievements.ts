@@ -44,6 +44,7 @@ export interface PlayerStats {
   techHunterCatches: number;
   pocketPureWins: number;
   bloodhoundCatches: number;
+  radioWins: number;
   recordedMatchKeys: string[];
 }
 
@@ -99,6 +100,9 @@ export interface MatchOutcomeInput {
   pocketCompassRatio?: number;
   trailEnabled?: boolean;
   hotColdEnabled?: boolean;
+  radioModeEnabled?: boolean;
+  usedVoiceCall?: boolean;
+  isDebugMode?: boolean;
 }
 
 interface StoredAchievementsData {
@@ -108,6 +112,24 @@ interface StoredAchievementsData {
 
 const LEGACY_STORAGE_KEY = 'baliza_achievements_v1';
 const ACHIEVEMENTS_STORAGE_KEY = 'baliza_achievements_v2';
+const achievementListeners = new Set<() => void>();
+
+function notifyAchievementListeners(): void {
+  achievementListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function subscribeAchievements(listener: () => void): () => void {
+  achievementListeners.add(listener);
+  return () => {
+    achievementListeners.delete(listener);
+  };
+}
 
 const DEFAULT_STATS: PlayerStats = {
   matchesPlayed: 0,
@@ -137,6 +159,7 @@ const DEFAULT_STATS: PlayerStats = {
   techHunterCatches: 0,
   pocketPureWins: 0,
   bloodhoundCatches: 0,
+  radioWins: 0,
   recordedMatchKeys: [],
 };
 
@@ -145,6 +168,7 @@ const NON_PLATINUM_IDS = [
   'blackout_win',
   'photo_close_win',
   'storm_edge_win',
+  'radio_operator',
   'patient_zero_solo',
   'last_human_win',
   'double_infection_fast',
@@ -203,6 +227,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     icon: '🌪️',
     target: 1,
     getValue: (s) => s.stormEdgeWins,
+  },
+  {
+    id: 'radio_operator',
+    category: 'presets',
+    title: 'Frecuencia Limpia',
+    description:
+      'Gana una partida con el Modo Radio activo comunicándote por llamada.',
+    icon: '📻',
+    target: 1,
+    getValue: (s) => s.radioWins,
   },
 
   // Modo Infección
@@ -361,9 +395,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     id: 'platinum_master',
     category: 'career',
     title: '100 % Platino: Señor de la Baliza',
-    description: 'Desbloquea los otros 19 logros tryhard y consigue texto e icono 100 % personalizables.',
+    description: 'Desbloquea los otros 20 logros tryhard y consigue texto e icono 100 % personalizables.',
     icon: '🏆',
-    target: 19,
+    target: 20,
     getValue: (_s, unlockedAt) =>
       NON_PLATINUM_IDS.filter((id) => Boolean(unlockedAt[id])).length,
   },
@@ -458,16 +492,25 @@ export function loadStatsAndAchievements(): {
   };
 }
 
-export function resetAchievementsForTests(): void {
+export function resetAllAchievements(): void {
   safeLocalRemove(LEGACY_STORAGE_KEY);
   safeLocalRemove(ACHIEVEMENTS_STORAGE_KEY);
+  notifyAchievementListeners();
 }
 
-export function recordAbilityUsed(): AchievementDef[] {
+export function resetAchievementsForTests(): void {
+  resetAllAchievements();
+}
+
+export function recordAbilityUsed(options?: { isDebugMode?: boolean }): AchievementDef[] {
+  if (options?.isDebugMode) {
+    return [];
+  }
   const data = readStored();
   data.stats.abilitiesUsed += 1;
   const newlyUnlocked = evaluateUnlocked(data);
   writeStored(data);
+  notifyAchievementListeners();
   return newlyUnlocked;
 }
 
@@ -476,6 +519,9 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
   newlyUnlocked: AchievementDef[];
 } {
   const data = readStored();
+  if (input.isDebugMode) {
+    return { stats: data.stats, newlyUnlocked: [] };
+  }
   if (input.matchKey && data.stats.recordedMatchKeys.includes(input.matchKey)) {
     return { stats: data.stats, newlyUnlocked: [] };
   }
@@ -636,6 +682,10 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
     data.stats.bloodhoundCatches += catches + infections;
   }
 
+  if (input.didWin && input.radioModeEnabled && input.usedVoiceCall) {
+    data.stats.radioWins += 1;
+  }
+
   if (input.matchKey) {
     data.stats.recordedMatchKeys = [
       ...data.stats.recordedMatchKeys.slice(-39),
@@ -645,5 +695,6 @@ export function recordMatchOutcome(input: MatchOutcomeInput): {
 
   const newlyUnlocked = evaluateUnlocked(data);
   writeStored(data);
+  notifyAchievementListeners();
   return { stats: data.stats, newlyUnlocked };
 }

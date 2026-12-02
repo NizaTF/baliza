@@ -133,6 +133,14 @@ export const NAME_EFFECT_COSMETICS: CosmeticDef[] = [
     className: 'baliza-name-reaper',
   },
   {
+    id: 'name_radio',
+    kind: 'nameEffect',
+    label: 'Frecuencia Estática',
+    description: 'Señal verde fósforo de radio táctica con barrido de frecuencia.',
+    unlockAchievementId: 'radio_operator',
+    className: 'baliza-name-radio',
+  },
+  {
     id: 'name_platino',
     kind: 'nameEffect',
     label: 'Estudio Platino (100 %)',

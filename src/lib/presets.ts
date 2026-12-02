@@ -238,6 +238,34 @@ export const BUILT_IN_PRESETS: RulePreset[] = [
       },
     },
   },
+  {
+    id: 'builtin_radio_ops',
+    name: '📻 Frecuencia Táctica',
+    description:
+      'Modo Radio por equipos: audio nítido de cerca y con estática realista al alejarse.',
+    builtIn: true,
+    rules: {
+      ...structuredClone(DEFAULT_RULES),
+      roundDuration: 11,
+      hideTimeSec: 25,
+      stormGraceSec: 25,
+      hidersCanSeeHiders: true,
+      modifiers: {
+        ...structuredClone(DEFAULT_RULES.modifiers),
+        radioModeEnabled: true,
+        radioAudience: 'team',
+        radioClearRangeM: 45,
+        radioMaxRangeM: 220,
+        radarEnabled: true,
+        radarIntervalSec: 20,
+        radarRangeM: 260,
+        hotColdEnabled: true,
+        hotColdNearM: 35,
+        abilitiesEnabled: true,
+        abilitiesPerPlayer: 2,
+      },
+    },
+  },
 ];
 
 export function loadCustomPresets(): RulePreset[] {

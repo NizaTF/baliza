@@ -86,6 +86,7 @@ import {
   playPhotoSubmittedAlert,
   playPhotoVerdictSound,
   playRadarSweepPing,
+  playRadioSquelchSound,
   playSeekerCountdownBeep,
   playStealthBreakSound,
   playStealthEngageSound,
@@ -96,9 +97,18 @@ import {
   playStormShrinkingAlert,
   playThermalTick,
   playUndoEliminationChime,
+  playVoiceAllyCaughtSound,
+  playVoiceCallJoinSound,
+  playVoiceCallLeaveSound,
   playZonePhaseChangeSound,
   unlockRetroAudio,
 } from '../lib/retroAudio';
+import {
+  resolveVoiceChannel,
+  SimulatedVoicePeerInput,
+  VoiceCallManager,
+  VoiceCallSnapshot,
+} from '../lib/voiceCall';
 import {
   LocationGuardStatus,
   MatchPathPoint,
@@ -109,8 +119,10 @@ import {
   PlayerRecapRoute,
   PlayerRecord,
   PlayerRole,
+  RadioAudience,
   RoomRecord,
   RoomRules,
+  VoiceChannelId,
 } from '../types/game';
 import {
   APP_AUTHOR,
@@ -144,6 +156,7 @@ import {
   BotMotionVector,
   findBotAutoCapture,
   isBotPlayerId,
+  isForceLocalSandboxEnabled,
   pickBotAbilityAction,
   pickBotChatMessage,
   setSecretSandboxUnlocked,
@@ -180,6 +193,7 @@ import { SeekerHoldOverlay } from './SeekerHoldOverlay';
 import { SeekerRouletteOverlay } from './SeekerRouletteOverlay';
 import { SettingsPanel } from './SettingsPanel';
 import { VirtualJoystick } from './VirtualJoystick';
+import { VoiceCallWidget } from './VoiceCallWidget';
 
 interface MatchScreenProps {
   room: RoomRecord;
@@ -341,11 +355,21 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const contractHuntEnabled = Boolean(mods?.contractHuntEnabled);
   const abilitiesEnabled = mods?.abilitiesEnabled ?? true;
   const abilitiesMax = Math.max(1, mods?.abilitiesPerPlayer ?? 2);
+  const radioModeEnabled = Boolean(mods?.radioModeEnabled);
+  const radioAudience = mods?.radioAudience ?? 'team';
+  const radioClearRangeM = mods?.radioClearRangeM ?? 45;
+  const radioMaxRangeM = mods?.radioMaxRangeM ?? 240;
   const chatAllowed = !(mods?.noChat ?? false);
   const allowTestJoystick = Boolean(
     sandboxUnlocked && (mods?.testJoystickEnabled ?? false)
   );
   const testJoystickDefaultSpeed = mods?.testJoystickDefaultSpeed ?? 'run';
+  const hasBotsInMatch = players.some((p) => isBotPlayerId(p.id));
+  const isDebugModeNow =
+    sandboxUnlocked ||
+    isForceLocalSandboxEnabled() ||
+    allowTestJoystick ||
+    hasBotsInMatch;
 
   const [activeTab, setActiveTab] = useState<MatchTab>('map');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -395,6 +419,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const [showSandboxModal, setShowSandboxModal] = useState(false);
   const [sandboxBotsMoving, setSandboxBotsMoving] = useState(true);
   const [sandboxBotsAutoPlay, setSandboxBotsAutoPlay] = useState(true);
+  const [sandboxBotsVoiceAuto, setSandboxBotsVoiceAuto] = useState(true);
+  const [debugRadioOverride, setDebugRadioOverride] = useState<{
+    enabled: boolean | null;
+    audience: RadioAudience | null;
+  }>({ enabled: null, audience: null });
   const [sandboxTestReport, setSandboxTestReport] =
     useState<FeatureTestSuiteReport | null>(null);
   const [sandboxTestingBusy, setSandboxTestingBusy] = useState(false);
@@ -425,6 +454,239 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const [myEquippedCosmetics, setMyEquippedCosmetics] = useState(() =>
     getEquippedCosmetics()
   );
+
+  const effectiveRadioModeEnabled =
+    sandboxUnlocked && debugRadioOverride.enabled !== null
+      ? debugRadioOverride.enabled
+      : radioModeEnabled;
+  const effectiveRadioAudience =
+    sandboxUnlocked && debugRadioOverride.audience !== null
+      ? debugRadioOverride.audience
+      : radioAudience;
+
+  const voiceChannel = useMemo<VoiceChannelId | null>(
+    () =>
+      resolveVoiceChannel({
+        myRole,
+        isEliminated: Boolean(myCaughtRecord),
+        isSpectator,
+        radioModeEnabled: effectiveRadioModeEnabled,
+        radioAudience: effectiveRadioAudience,
+      }),
+    [
+      myRole,
+      myCaughtRecord,
+      isSpectator,
+      effectiveRadioModeEnabled,
+      effectiveRadioAudience,
+    ]
+  );
+
+  const [voiceSnapshot, setVoiceSnapshot] = useState<VoiceCallSnapshot>({
+    joined: false,
+    connecting: false,
+    channel: voiceChannel,
+    muted: false,
+    speakerMuted: false,
+    pttMode: effectiveRadioModeEnabled,
+    pttActive: false,
+    localSpeaking: false,
+    hasMic: true,
+    error: null,
+    activeSpeech: null,
+    peers: [],
+  });
+  const [voiceCallNotice, setVoiceCallNotice] = useState<string | null>(null);
+  const [sandboxVoiceFeedback, setSandboxVoiceFeedback] = useState<string | null>(null);
+  const voiceManagerRef = useRef<VoiceCallManager | null>(null);
+  const voiceJoinedRef = useRef(false);
+  const usedVoiceCallRef = useRef(false);
+  const prevVoiceChannelRef = useRef<VoiceChannelId | null>(voiceChannel);
+  const voiceNoticeTimerRef = useRef<number | null>(null);
+
+  const canRunBotVoice =
+    sandboxUnlocked || hasBotsInMatch || isForceLocalSandboxEnabled();
+
+  voiceJoinedRef.current = voiceSnapshot.joined;
+
+  const showVoiceNotice = (msg: string) => {
+    setVoiceCallNotice(msg);
+    setSandboxVoiceFeedback(msg);
+    if (voiceNoticeTimerRef.current !== null) {
+      window.clearTimeout(voiceNoticeTimerRef.current);
+    }
+    voiceNoticeTimerRef.current = window.setTimeout(() => {
+      setVoiceCallNotice(null);
+      voiceNoticeTimerRef.current = null;
+    }, 5200);
+  };
+
+  useEffect(() => {
+    const manager = new VoiceCallManager({
+      roomId: room.id,
+      playerId: currentPlayerId,
+      playerName: currentPlayer?.name || 'Jugador',
+      radioModeEnabled: effectiveRadioModeEnabled,
+      radioClearRangeM,
+      radioMaxRangeM,
+      onSnapshot: (snap) => {
+        setVoiceSnapshot(snap);
+      },
+    });
+    voiceManagerRef.current = manager;
+    return () => {
+      if (voiceNoticeTimerRef.current !== null) {
+        window.clearTimeout(voiceNoticeTimerRef.current);
+        voiceNoticeTimerRef.current = null;
+      }
+      manager.destroy();
+      voiceManagerRef.current = null;
+    };
+  }, [room.id, currentPlayerId]);
+
+  useEffect(() => {
+    voiceManagerRef.current?.updateRadioConfig({
+      radioModeEnabled: effectiveRadioModeEnabled,
+      radioClearRangeM,
+      radioMaxRangeM,
+    });
+  }, [effectiveRadioModeEnabled, radioClearRangeM, radioMaxRangeM]);
+
+  useEffect(() => {
+    voiceManagerRef.current?.updatePositions(myPos, otherLocations);
+  }, [myPos, otherLocations]);
+
+  // Sincronizar cambio de canal y bots vivos en llamada (siempre actualizando canal antes de peers)
+  useEffect(() => {
+    const manager = voiceManagerRef.current;
+    if (!manager) return;
+
+    const prevChannel = prevVoiceChannelRef.current;
+    const wasJoined = voiceJoinedRef.current;
+    manager.updateChannel(voiceChannel);
+
+    if (prevChannel !== voiceChannel) {
+      if (voiceChannel === null && prevChannel !== null) {
+        if (wasJoined) {
+          playVoiceAllyCaughtSound(false);
+        }
+        showVoiceNotice('📞 Has sido pillado: sales de la llamada de equipo.');
+      } else if (prevChannel === 'hiders' && voiceChannel === 'seekers') {
+        if (wasJoined) {
+          playVoiceAllyCaughtSound(true);
+        }
+        showVoiceNotice(
+          wasJoined
+            ? '📞 Sales de Fugitivos y te unes a la llamada de Buscadores.'
+            : '📞 Ahora perteneces al canal de Buscadores.'
+        );
+      }
+      prevVoiceChannelRef.current = voiceChannel;
+    }
+
+    if (!canRunBotVoice || matchWinner || !voiceChannel) {
+      manager.setSimulatedPeers([]);
+      return;
+    }
+    const simList: SimulatedVoicePeerInput[] = [];
+    players.forEach((p) => {
+      if (!isBotPlayerId(p.id) || caughtMap[p.id]) return;
+      const role: PlayerRole = match?.roles?.[p.id] ?? 'hider';
+      const botChannel: VoiceChannelId =
+        effectiveRadioModeEnabled && effectiveRadioAudience === 'all'
+          ? 'all'
+          : role === 'seeker'
+          ? 'seekers'
+          : 'hiders';
+      if (botChannel === voiceChannel) {
+        simList.push({
+          playerId: p.id,
+          name: p.name,
+          role,
+          channel: botChannel,
+        });
+      }
+    });
+    manager.setSimulatedPeers(simList);
+  }, [
+    canRunBotVoice,
+    matchWinner,
+    voiceChannel,
+    players,
+    match?.roles,
+    caughtMap,
+    effectiveRadioModeEnabled,
+    effectiveRadioAudience,
+  ]);
+
+  // Charla de voz automática de los bots al entrar a la llamada y de forma periódica
+  useEffect(() => {
+    if (
+      !canRunBotVoice ||
+      !sandboxBotsVoiceAuto ||
+      !voiceSnapshot.joined ||
+      !voiceChannel ||
+      matchWinner
+    ) {
+      return;
+    }
+    const speakNow = () => {
+      const res = voiceManagerRef.current?.triggerSimulatedSpeech();
+      if (res) {
+        showVoiceNotice(`🎙️ ${res.botName}: «${res.line}»`);
+      }
+    };
+    const initialTimer = window.setTimeout(speakNow, 900);
+    const intervalTimer = window.setInterval(speakNow, 7500);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+    };
+  }, [
+    canRunBotVoice,
+    sandboxBotsVoiceAuto,
+    voiceSnapshot.joined,
+    voiceChannel,
+    matchWinner,
+  ]);
+
+  const handleJoinVoiceCall = async () => {
+    if (!voiceChannel || !voiceManagerRef.current) return;
+    unlockRetroAudio();
+    voiceManagerRef.current.unlockAudio();
+    const ok = await voiceManagerRef.current.join(voiceChannel, {
+      allowNoMic: canRunBotVoice,
+    });
+    if (ok) {
+      usedVoiceCallRef.current = true;
+      playVoiceCallJoinSound(effectiveRadioModeEnabled);
+    }
+  };
+
+  const handleLeaveVoiceCall = () => {
+    voiceManagerRef.current?.leave();
+    playVoiceCallLeaveSound(effectiveRadioModeEnabled);
+  };
+
+  const handleToggleVoiceMute = () => {
+    voiceManagerRef.current?.setMuted(!voiceSnapshot.muted);
+  };
+
+  const handleToggleVoiceSpeaker = () => {
+    voiceManagerRef.current?.setSpeakerMuted(!voiceSnapshot.speakerMuted);
+  };
+
+  const handleToggleVoicePttMode = () => {
+    voiceManagerRef.current?.setPttMode(!voiceSnapshot.pttMode);
+  };
+
+  const handleVoicePttChange = (active: boolean) => {
+    if (!voiceManagerRef.current) return;
+    if (active !== voiceSnapshot.pttActive && effectiveRadioModeEnabled) {
+      playRadioSquelchSound(active ? 'tx_start' : 'tx_end');
+    }
+    voiceManagerRef.current.setPttActive(active);
+  };
 
   useEffect(() => {
     const unsubPrefs = subscribePreferences(() => {
@@ -549,6 +811,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const otherLocationsRef = useRef(otherLocations);
   const isMyStealthStillRef = useRef(false);
   const isMyCloakActiveRef = useRef(false);
+  const debugUsedInMatchRef = useRef(isDebugModeNow);
+  const caughtMapRef = useRef(caughtMap);
+  caughtMapRef.current = caughtMap;
+  const syncedNowMsRef = useRef(Date.now());
+  const isStormExposedRef = useRef(false);
+  const isMyCampExposedRef = useRef(false);
+  const mySpeedMpsRef = useRef(0);
+  const myLocationStatusRef = useRef(myLocationStatus);
+  const peerLocationStatusesRef = useRef(peerLocationStatuses);
+  const classicHintRevealUntilMsRef = useRef(0);
+  const radarBlipsRef = useRef(radarBlips);
+  const isPhotoWindowOrReviewRef = useRef(false);
   const startSignalPlayedRef = useRef(false);
   const hiderHideThemePlayedRef = useRef(false);
   const prevPhaseRef = useRef<'roulette' | 'hiding' | 'hunting' | null>(null);
@@ -610,9 +884,17 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   matchWinnerRef.current = matchWinner;
   otherLocationsRef.current = otherLocations;
 
+  caughtMapRef.current = caughtMap;
+  mySpeedMpsRef.current = mySpeedMps;
+  myLocationStatusRef.current = myLocationStatus;
+  peerLocationStatusesRef.current = peerLocationStatuses;
+  classicHintRevealUntilMsRef.current = classicHintRevealUntilMs;
+  radarBlipsRef.current = radarBlips;
+
   const recapStorageKey = `baliza_recap_${room.id}_${match?.startedAt ?? ''}`;
   if (recapLoadedKeyRef.current !== recapStorageKey) {
     recapLoadedKeyRef.current = recapStorageKey;
+    debugUsedInMatchRef.current = isDebugModeNow;
     try {
       const raw = safeSessionGet(recapStorageKey);
       fullPathHistoryRef.current = raw ? JSON.parse(raw) : {};
@@ -620,19 +902,127 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       fullPathHistoryRef.current = {};
     }
   }
+  if (isDebugModeNow) {
+    debugUsedInMatchRef.current = true;
+  }
 
-  const recordRecapPoint = (pid: string, lat: number, lng: number, tSec: number) => {
+  const computeIsPlayerHidden = (pid: string, lat: number, lng: number): boolean => {
+    const pRole: PlayerRole = rolesRef.current[pid] ?? 'hider';
+    const cloakUntil = activeCloaksRef.current[pid]
+      ? new Date(activeCloaksRef.current[pid]).getTime()
+      : 0;
+    const isCloaked = pRole === 'hider' && cloakUntil > syncedNowMsRef.current;
+    const remoteLoc = otherLocationsRef.current[pid];
+    const isStealthStill =
+      stealthStillEnabled &&
+      pRole === 'hider' &&
+      (pid === currentPlayerId
+        ? isMyStealthStillRef.current
+        : Boolean(remoteLoc?.isStill));
+    const stormExposed =
+      pid === currentPlayerId
+        ? isStormExposedRef.current
+        : Boolean(remoteLoc?.stormExposed);
+    const isCampExposed =
+      antiCampEnabled &&
+      (pid === currentPlayerId
+        ? isMyCampExposedRef.current
+        : Boolean(remoteLoc?.campExposed));
+    const isLocOff =
+      locationGuardEnabled &&
+      (pid === currentPlayerId
+        ? myLocationStatusRef.current === 'disabled'
+        : peerLocationStatusesRef.current[pid] === 'disabled' ||
+          Boolean(remoteLoc?.locationDisabled));
+
+    if (stormExposed || isCampExposed || isLocOff) {
+      return false;
+    }
+    if (isCloaked || isStealthStill) {
+      return true;
+    }
+    if (!isHuntPhaseRef.current && pRole === 'hider') {
+      return true;
+    }
+
+    let minDistToRival: number | null = null;
+    playersRef.current.forEach((other) => {
+      if (other.id === pid || caughtMapRef.current[other.id]) return;
+      const otherRole = rolesRef.current[other.id] ?? 'hider';
+      if (otherRole === pRole) return;
+      const otherLoc =
+        other.id === currentPlayerId ? myPosRef.current : otherLocationsRef.current[other.id];
+      if (!otherLoc) return;
+      const d = distanceMeters(lat, lng, otherLoc.lat, otherLoc.lng);
+      if (minDistToRival === null || d < minDistToRival) {
+        minDistToRival = d;
+      }
+    });
+
+    const isClassicHintRevealed = Boolean(
+      classicHintsEnabled &&
+        isHuntPhaseRef.current &&
+        classicHintRevealUntilMsRef.current > Date.now() &&
+        (pRole === 'hider' || (classicHintsIncludeSeeker && pRole === 'seeker'))
+    );
+    const speedMps =
+      pid === currentPlayerId ? mySpeedMpsRef.current : remoteLoc?.speedMps ?? 0;
+    const isSpeedExposed = Boolean(fogEnabled && speedMps >= 2.8);
+    const isRadarPinged = Boolean(
+      radarEnabled &&
+        pRole === 'hider' &&
+        radarBlipsRef.current.some(
+          (b) => b.playerId === pid && Date.now() - b.atMs < 4700
+        )
+    );
+
+    const visibleToRivals =
+      isRadarPinged ||
+      shouldPlayerBeVisibleOnMap({
+        isSpectator: false,
+        myRole: pRole === 'hider' ? 'seeker' : 'hider',
+        otherRole: pRole,
+        hidersCanSeeSeekers,
+        seekersCanSeeHiders,
+        hidersCanSeeHiders: Boolean(room.rules.hidersCanSeeHiders),
+        isPhotoChallengeActive: isPhotoWindowOrReviewRef.current,
+        stormExposed: false,
+        isLocOff: false,
+        isCampExposed: false,
+        isClassicHintRevealed,
+        isSpeedExposed,
+        fogEnabled,
+        distanceToOtherM: minDistToRival,
+        fogRadiusM,
+      });
+
+    return !visibleToRivals;
+  };
+
+  const recordRecapPoint = (
+    pid: string,
+    lat: number,
+    lng: number,
+    tSec: number,
+    hidden = false
+  ) => {
     const prev = fullPathHistoryRef.current[pid] || {
       points: [],
       totalMeters: 0,
     };
     const last = prev.points[prev.points.length - 1];
     const stepMeters = last ? distanceMeters(last.lat, last.lng, lat, lng) : 0;
-    if (!last || stepMeters >= 5) {
+    const visibilityChanged = Boolean(last) && Boolean(last.hidden) !== Boolean(hidden);
+    if (!last || stepMeters >= 5 || (visibilityChanged && tSec - last.tSec >= 0.4)) {
       const nextPoints = [
         ...prev.points,
-        { lat, lng, tSec: Math.max(0, Number(tSec.toFixed(1))) },
-      ].slice(-500);
+        {
+          lat,
+          lng,
+          tSec: Math.max(0, Number(tSec.toFixed(1))),
+          ...(hidden ? { hidden: true } : {}),
+        },
+      ].slice(-600);
       fullPathHistoryRef.current[pid] = {
         points: nextPoints,
         totalMeters: prev.totalMeters + (last ? stepMeters : 0),
@@ -779,12 +1169,32 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         playGlobalEliminationAlert();
       }
 
+      if (voiceJoinedRef.current) {
+        const allyDroppedId = newlyCaught.find((id) => {
+          if (id === currentPlayerId) return false;
+          if (voiceChannel === 'all') return true;
+          const tRole = match?.roles?.[id] ?? 'hider';
+          return (
+            (voiceChannel === 'hiders' && tRole === 'hider') ||
+            (voiceChannel === 'seekers' && tRole === 'seeker')
+          );
+        });
+        if (allyDroppedId) {
+          const allyName =
+            players.find((p) => p.id === allyDroppedId)?.name || 'Un compañero';
+          window.setTimeout(() => {
+            playVoiceAllyCaughtSound(false);
+          }, 160);
+          showVoiceNotice(`📞 ${allyName} fue pillado y salió de la llamada.`);
+        }
+      }
+
       const timeout = window.setTimeout(() => {
         setCaptureToast(null);
       }, 5000);
       return () => window.clearTimeout(timeout);
     }
-  }, [caughtMap, players, currentPlayerId]);
+  }, [caughtMap, players, currentPlayerId, voiceChannel, match?.roles]);
 
   const myInfectedAt = myInfectedRecord?.at ?? null;
 
@@ -839,6 +1249,14 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
       if (!selfInfected) {
         playGlobalInfectionAlert();
+        if (voiceJoinedRef.current && voiceChannel === 'hiders') {
+          window.setTimeout(() => {
+            playVoiceAllyCaughtSound(false);
+          }, 160);
+          showVoiceNotice(
+            `📞 ${targetName} fue infectado: salió de Fugitivos y pasó a Buscadores.`
+          );
+        }
       } else if (!myInfectedAt) {
         playInfectionAlert(true);
       }
@@ -856,7 +1274,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       }, 5000);
       return () => window.clearTimeout(timeout);
     }
-  }, [infectedMap, players, currentPlayerId, myInfectedAt]);
+  }, [infectedMap, players, currentPlayerId, myInfectedAt, voiceChannel]);
 
   const applyFilteredGpsFix = (
     lat: number,
@@ -956,7 +1374,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       if (canRecordRecapRef.current) {
         const tSec =
           (Date.now() + clockOffsetRef.current - recapAnchorMsRef.current) / 1000;
-        recordRecapPoint(payload.playerId, payload.lat, payload.lng, tSec);
+        const hidden = computeIsPlayerHidden(
+          payload.playerId,
+          payload.lat,
+          payload.lng
+        );
+        recordRecapPoint(payload.playerId, payload.lat, payload.lng, tSec, hidden);
       }
       if (trailEnabled && !payload.isStill) {
         const list = trailHistoryRef.current[payload.playerId] || [];
@@ -1496,7 +1919,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
     if (canRecordRecapRef.current && !myCaughtRecord) {
       const tSec = (Date.now() + clockOffsetRef.current - recapAnchorMsRef.current) / 1000;
-      recordRecapPoint(currentPlayerId, myPos.lat, myPos.lng, tSec);
+      const hidden = computeIsPlayerHidden(currentPlayerId, myPos.lat, myPos.lng);
+      recordRecapPoint(currentPlayerId, myPos.lat, myPos.lng, tSec, hidden);
     }
 
     const stealthActiveNow =
@@ -2432,7 +2856,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const waitTimerRef = useRef<number | null>(null);
   const matchEndedAtRef = useRef(match?.endedAt);
   matchEndedAtRef.current = match?.endedAt;
-  const caughtMapRef = useRef(caughtMap);
   caughtMapRef.current = caughtMap;
   const infectedMapRef = useRef(infectedMap);
   infectedMapRef.current = infectedMap;
@@ -3973,7 +4396,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         const tSec =
           (Date.now() + clockOffsetRef.current - recapAnchorMsRef.current) / 1000;
         payloads.forEach((pl) => {
-          recordRecapPoint(pl.playerId, pl.lat, pl.lng, tSec);
+          const hidden = computeIsPlayerHidden(pl.playerId, pl.lat, pl.lng);
+          recordRecapPoint(pl.playerId, pl.lat, pl.lng, tSec, hidden);
         });
       }
 
@@ -4253,6 +4677,142 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     });
   };
 
+  const handleDebugMoveBotsDistance = (targetDistM: number) => {
+    const activeBotIds = botPlayerIds.filter((id) => !caughtMap[id]);
+    if (activeBotIds.length === 0) {
+      showVoiceNotice('No hay bots activos en la partida.');
+      return;
+    }
+    lastNearAnchorAtRef.current = Date.now();
+    const anchor = myPos ?? { lat: snapshot.currentLat, lng: snapshot.currentLng };
+    const metersPerDegLng = Math.max(
+      20000,
+      111320 * Math.cos((anchor.lat * Math.PI) / 180)
+    );
+    const nextVectors = { ...botVectorsRef.current };
+    const nextPayloads: Record<string, PlayerLocationPayload> = {};
+    const now = Date.now();
+
+    activeBotIds.forEach((botId, idx) => {
+      const angle = (idx / Math.max(1, activeBotIds.length)) * Math.PI * 2 + 0.4;
+      const jitterDist = targetDistM + (idx % 3) * 4;
+      const lat = anchor.lat + (Math.sin(angle) * jitterDist) / 111320;
+      const lng = anchor.lng + (Math.cos(angle) * jitterDist) / metersPerDegLng;
+      nextVectors[botId] = {
+        lat,
+        lng,
+        headingRad: angle + Math.PI / 2,
+        speedMps: nextVectors[botId]?.speedMps ?? 2.4,
+      };
+      nextPayloads[botId] = {
+        playerId: botId,
+        lat,
+        lng,
+        accuracy: 6,
+        inStorm: false,
+        stormExposed: false,
+        updatedAt: now,
+      };
+    });
+
+    botVectorsRef.current = nextVectors;
+    setOtherLocations((prev) => ({ ...prev, ...nextPayloads }));
+    showVoiceNotice(
+      targetDistM <= radioClearRangeM
+        ? `📍 Bots situados a ~${Math.round(targetDistM)} m (señal nítida)`
+        : `📡 Bots alejados a ~${Math.round(targetDistM)} m (con estática)`
+    );
+  };
+
+  const handleDebugTriggerBotSpeech = async () => {
+    const manager = voiceManagerRef.current;
+    if (!voiceChannel || !manager) {
+      showVoiceNotice('No tienes canal de llamada activo (estás eliminado).');
+      return;
+    }
+    unlockRetroAudio();
+    manager.unlockAudio();
+
+    const aliveBots = players.filter(
+      (p) => isBotPlayerId(p.id) && !caughtMap[p.id]
+    );
+    if (aliveBots.length === 0) {
+      showVoiceNotice('No hay bots vivos en la partida para hablar.');
+      return;
+    }
+
+    let targetChannel: VoiceChannelId = voiceChannel;
+    let nextRadioEnabled = effectiveRadioModeEnabled;
+    let botsForChannel = aliveBots.filter((p) => {
+      const role: PlayerRole = match?.roles?.[p.id] ?? 'hider';
+      const botCh: VoiceChannelId =
+        targetChannel === 'all'
+          ? 'all'
+          : role === 'seeker'
+          ? 'seekers'
+          : 'hiders';
+      return botCh === targetChannel;
+    });
+
+    // Si estás solo en tu bando (ej. eres el único Buscador contra bots Fugitivos), cambia a Radio: Todos para que puedan hablar contigo al instante
+    if (botsForChannel.length === 0) {
+      nextRadioEnabled = true;
+      targetChannel = 'all';
+      setDebugRadioOverride({ enabled: true, audience: 'all' });
+      manager.updateRadioConfig({
+        radioModeEnabled: true,
+        radioClearRangeM,
+        radioMaxRangeM,
+      });
+      manager.updateChannel('all');
+      botsForChannel = aliveBots;
+    }
+
+    manager.setSimulatedPeers(
+      botsForChannel.map((p) => ({
+        playerId: p.id,
+        name: p.name,
+        role: match?.roles?.[p.id] ?? 'hider',
+        channel: targetChannel,
+      }))
+    );
+
+    if (!voiceSnapshot.joined || voiceSnapshot.channel !== targetChannel) {
+      const ok = await manager.join(targetChannel, {
+        allowNoMic: true,
+      });
+      if (!ok) {
+        showVoiceNotice('No se pudo abrir el canal de voz local.');
+        return;
+      }
+      usedVoiceCallRef.current = true;
+      playVoiceCallJoinSound(nextRadioEnabled);
+    }
+
+    const res = manager.triggerSimulatedSpeech();
+    if (!res) {
+      showVoiceNotice('No hay ningún bot vivo disponible para hablar.');
+      return;
+    }
+    const distLabel =
+      res.signal.distanceM !== null ? ` (${Math.round(res.signal.distanceM)}m)` : '';
+    showVoiceNotice(`🎙️ ${res.botName}${distLabel}: «${res.line}»`);
+  };
+
+  const handleDebugCatchBot = async (targetBotId: string) => {
+    const targetRole: PlayerRole = match?.roles?.[targetBotId] ?? 'hider';
+    const actorId =
+      targetRole === 'seeker'
+        ? 'storm'
+        : players.find(
+            (p) =>
+              p.id !== targetBotId &&
+              (match?.roles?.[p.id] ?? 'hider') === 'seeker' &&
+              !caughtMap[p.id]
+          )?.id || 'debug_hunter';
+    await onMarkCaught(targetBotId, actorId);
+  };
+
   const handleSandboxForceBotChat = async () => {
     const pick = pickBotChatMessage({
       players,
@@ -4326,6 +4886,26 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const isMyCloakActive = myCloakUntilMs > syncedNowMs;
   isMyStealthStillRef.current = isMyStealthStill;
   isMyCloakActiveRef.current = isMyCloakActive;
+  syncedNowMsRef.current = syncedNowMs;
+  isStormExposedRef.current = isStormExposed;
+  isMyCampExposedRef.current = isMyCampExposed;
+  isPhotoWindowOrReviewRef.current = isPhotoWindowOrReview;
+
+  useEffect(() => {
+    if (!myPos || !canRecordRecapRef.current || myCaughtRecord || matchWinner) return;
+    const tSec = (Date.now() + clockOffsetRef.current - recapAnchorMsRef.current) / 1000;
+    const hidden = computeIsPlayerHidden(currentPlayerId, myPos.lat, myPos.lng);
+    recordRecapPoint(currentPlayerId, myPos.lat, myPos.lng, tSec, hidden);
+  }, [
+    isMyCloakActive,
+    isMyStealthStill,
+    isStormExposed,
+    isMyCampExposed,
+    isPhotoWindowOrReview,
+    classicHintRevealUntilMs,
+    radarBlips.length,
+    isHuntPhase,
+  ]);
   const myCloakRemainingSec = Math.max(
     0,
     Math.ceil((myCloakUntilMs - syncedNowMs) / 1000)
@@ -4447,7 +5027,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         : true;
       if (!ok) return;
       lastLocalAbilitySoundAtRef.current = Date.now();
-      recordAbilityUsed();
+      recordAbilityUsed({
+        isDebugMode: debugUsedInMatchRef.current || isDebugModeNow,
+      });
       triggerHaptic([24, 30, 24]);
 
       if (kind === 'decoy') {
@@ -5622,6 +6204,21 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
             {/* Esquina inferior derecha: barra compacta de iconos + panel agrupado */}
             <div className="pointer-events-auto absolute right-2.5 bottom-2.5 sm:right-4 sm:bottom-3.5 z-20 flex flex-col items-end gap-1.5">
+              <VoiceCallWidget
+                channel={voiceChannel}
+                radioModeEnabled={effectiveRadioModeEnabled}
+                radioAudience={effectiveRadioAudience}
+                snapshot={voiceSnapshot}
+                callNotice={voiceCallNotice}
+                onDismissNotice={() => setVoiceCallNotice(null)}
+                onJoin={() => void handleJoinVoiceCall()}
+                onLeave={handleLeaveVoiceCall}
+                onToggleMute={handleToggleVoiceMute}
+                onToggleSpeaker={handleToggleVoiceSpeaker}
+                onTogglePttMode={handleToggleVoicePttMode}
+                onPttChange={handleVoicePttChange}
+              />
+
               {showMapTools && (
                 <div className="w-52 rounded-2xl border border-slate-200 bg-white/95 p-2.5 shadow-xl backdrop-blur-md space-y-2 text-[11px]">
                   <div className="grid grid-cols-2 gap-1.5">
@@ -6078,6 +6675,26 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                                   {infectionModeEnabled ? 'Infectar' : 'Pillado'}
                                 </button>
                               )}
+
+                              {sandboxUnlocked &&
+                                isBotPlayerId(p.id) &&
+                                !caughtInfo &&
+                                !matchWinner &&
+                                !seekerCanCatchThis && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDebugCatchBot(p.id)}
+                                    disabled={busyCatchId === p.id}
+                                    title="Cazar o eliminar este bot desde Debug sin importar tu bando"
+                                    className="min-h-[36px] rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-100 whitespace-nowrap"
+                                  >
+                                    {pRole === 'seeker'
+                                      ? '💀 Eliminar (Debug)'
+                                      : infectionModeEnabled
+                                      ? '🧟 Infectar (Debug)'
+                                      : '🎯 Cazar (Debug)'}
+                                  </button>
+                                )}
 
                               {hiderCanReportSelf && (
                                 <button
@@ -6807,6 +7424,119 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 </div>
               )}
 
+              {/* Llamada de voz y Modo Radio (Debug local) */}
+              <div className="space-y-2 border-t border-slate-100 pt-3">
+                <p className="font-bold uppercase tracking-wider text-[10px] text-slate-500">
+                  Llamada de voz y Modo Radio (Debug)
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDebugRadioOverride((prev) => ({
+                        ...prev,
+                        enabled: !effectiveRadioModeEnabled,
+                      }))
+                    }
+                    className={`min-h-[36px] rounded-xl border px-3 py-2 font-semibold ${
+                      effectiveRadioModeEnabled
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {effectiveRadioModeEnabled
+                      ? '📻 Modo Radio: ON'
+                      : '📞 Llamada Normal'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDebugRadioOverride((prev) => ({
+                        ...prev,
+                        enabled: true,
+                        audience:
+                          effectiveRadioAudience === 'all' ? 'team' : 'all',
+                      }))
+                    }
+                    className={`min-h-[36px] rounded-xl border px-3 py-2 font-semibold ${
+                      effectiveRadioModeEnabled && effectiveRadioAudience === 'all'
+                        ? 'border-amber-200 bg-amber-50 text-amber-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {effectiveRadioAudience === 'all'
+                      ? '🌐 Radio: Todos'
+                      : '🛡️ Radio: Equipos'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDebugTriggerBotSpeech()}
+                    className="min-h-[36px] rounded-xl bg-emerald-600 px-3 py-2 font-bold text-white hover:bg-emerald-700"
+                  >
+                    🎙️ Bot habla ahora
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSandboxBotsVoiceAuto((v) => !v)}
+                    className={`min-h-[36px] rounded-xl border px-3 py-2 font-semibold ${
+                      sandboxBotsVoiceAuto
+                        ? 'border-violet-200 bg-violet-50 text-violet-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {sandboxBotsVoiceAuto
+                      ? '🗣️ Voz auto: ON'
+                      : '🔇 Voz auto: OFF'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDebugMoveBotsDistance(15)}
+                    className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    📍 Bots cerca (15 m)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDebugMoveBotsDistance(195)}
+                    className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    📡 Bots lejos (195 m)
+                  </button>
+
+                  {botPlayerIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetSeekerBot = players.find(
+                          (p) =>
+                            isBotPlayerId(p.id) &&
+                            (match?.roles?.[p.id] ?? 'hider') === 'seeker' &&
+                            !caughtMap[p.id]
+                        );
+                        if (!targetSeekerBot) {
+                          showVoiceNotice('No quedan bots buscadores vivos.');
+                          return;
+                        }
+                        void handleDebugCatchBot(targetSeekerBot.id);
+                      }}
+                      className="col-span-2 min-h-[36px] rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-900 hover:bg-rose-100"
+                    >
+                      💀 Eliminar bot buscador (probar corte de llamada)
+                    </button>
+                  )}
+                </div>
+                {sandboxVoiceFeedback && (
+                  <p className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] font-semibold text-emerald-950">
+                    {sandboxVoiceFeedback}
+                  </p>
+                )}
+              </div>
+
               {/* Suite automática de tests */}
               <div className="space-y-2 border-t border-slate-100 pt-3">
                 <div className="flex items-center justify-between gap-2">
@@ -6833,7 +7563,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 >
                   {sandboxTestingBusy
                     ? 'Ejecutando tests...'
-                    : '🧪 Ejecutar Suite completa de Tests (10 funciones)'}
+                    : '🧪 Ejecutar Suite completa de Tests (17 funciones)'}
                 </button>
                 {sandboxTestReport && (
                   <ul className="max-h-40 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-1">
@@ -7088,7 +7818,10 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   : 0,
               trailEnabled,
               hotColdEnabled,
+              radioModeEnabled: effectiveRadioModeEnabled,
+              usedVoiceCall: usedVoiceCallRef.current,
             }}
+            isDebugMode={debugUsedInMatchRef.current || isDebugModeNow}
             onEndMatch={onEndMatch}
             onDismiss={() => setResultDismissed(true)}
           />
