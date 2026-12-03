@@ -9,7 +9,9 @@ export interface ModifierCountdownItem {
     | 'beacon'
     | 'panic'
     | 'stealth'
-    | 'anticamp';
+    | 'anticamp'
+    | 'rlgl'
+    | 'drops';
   emoji: string;
   label: string;
   remainingSec: number | null;
@@ -52,14 +54,20 @@ export interface ComputeModifierCountdownsInput {
   antiCampEliminate: boolean;
   isMyCampExposed: boolean;
   antiCampRemainingSec: number | null;
+  redLightEnabled?: boolean;
+  redLightPhase?: 'green' | 'warning' | 'red';
+  redLightRemainingSec?: number | null;
+  supplyDropsEnabled?: boolean;
+  activeDropsCount?: number;
+  nextDropRemainingSec?: number | null;
 }
 
 export function computeModifierCountdowns(
   input: ComputeModifierCountdownsInput
 ): ModifierCountdownItem[] {
-  if (input.matchEnded) return [];
+  if (input.matchEnded || !input.isHuntPhase) return [];
   const items: ModifierCountdownItem[] = [];
-  const hideOffset = input.isHuntPhase ? 0 : Math.max(0, input.hideRemainingSec);
+  const hideOffset = 0;
 
   if (input.radarEnabled) {
     const interval = Math.max(1, input.radarIntervalSec);
@@ -252,6 +260,81 @@ export function computeModifierCountdowns(
         remainingSec: Math.max(0, Math.ceil(input.antiCampRemainingSec)),
         status: 'pending',
         tone: 'amber',
+      });
+    }
+  }
+
+  if (input.redLightEnabled) {
+    if (!input.isHuntPhase) {
+      items.push({
+        id: 'rlgl',
+        emoji: '🚦',
+        label: 'Luz',
+        remainingSec: Math.ceil(hideOffset),
+        status: 'pending',
+        tone: 'emerald',
+      });
+    } else if (input.redLightPhase === 'red') {
+      items.push({
+        id: 'rlgl',
+        emoji: '🔴',
+        label: 'Quieto',
+        remainingSec:
+          input.redLightRemainingSec !== null && input.redLightRemainingSec !== undefined
+            ? Math.max(1, Math.ceil(input.redLightRemainingSec))
+            : null,
+        status: 'active',
+        tone: 'rose',
+      });
+    } else if (input.redLightPhase === 'warning') {
+      items.push({
+        id: 'rlgl',
+        emoji: '🟡',
+        label: 'Frena',
+        remainingSec:
+          input.redLightRemainingSec !== null && input.redLightRemainingSec !== undefined
+            ? Math.max(1, Math.ceil(input.redLightRemainingSec))
+            : null,
+        status: 'active',
+        tone: 'amber',
+      });
+    } else {
+      items.push({
+        id: 'rlgl',
+        emoji: '🟢',
+        label: 'Luz',
+        remainingSec:
+          input.redLightRemainingSec !== null && input.redLightRemainingSec !== undefined
+            ? Math.max(1, Math.ceil(input.redLightRemainingSec))
+            : null,
+        status: 'pending',
+        tone: 'emerald',
+      });
+    }
+  }
+
+  if (input.supplyDropsEnabled) {
+    const activeCount = input.activeDropsCount ?? 0;
+    if (activeCount > 0) {
+      items.push({
+        id: 'drops',
+        emoji: '📦',
+        label: `x${activeCount}`,
+        remainingSec: null,
+        status: 'active',
+        tone: 'violet',
+      });
+    } else if (
+      input.nextDropRemainingSec !== null &&
+      input.nextDropRemainingSec !== undefined
+    ) {
+      items.push({
+        id: 'drops',
+        emoji: '📦',
+        label: 'Drop',
+        remainingSec: Math.max(1, Math.ceil(input.nextDropRemainingSec)),
+        status: 'pending',
+        tone: 'violet',
       });
     }
   }

@@ -47,14 +47,37 @@ import {
   BOT_SPRINT_SPEED_MPS,
   BOT_WALK_SPEED_MPS,
   BotMotionVector,
+  computeBotTickDeltaSec,
   createBotPlayers,
   findBotAutoCapture,
+  isSecretSandboxUnlocked,
   pickBotAbilityAction,
   pickBotChatMessage,
   setSecretSandboxUnlocked,
   stepBotVectors,
 } from './soloSandbox';
-import { buildStreetGraphFromWays, snapToStreet } from './botStreetGraph';
+import {
+  buildStreetGraphFromWays,
+  buildSyntheticStreetGrid,
+  findStreetPath,
+  pickAccessibleStreetPointInZone,
+  pickStreetEscapeTargetNode,
+  snapToStreet,
+} from './botStreetGraph';
+import {
+  computeDropSpawnPoint,
+  evaluateRedLightGreenLight,
+} from './gameModes';
+import {
+  MAP_TILE_PROVIDERS,
+  stepTileFailoverOnError,
+  stepTileFailoverOnStall,
+} from './mapTileProviders';
+import {
+  createRoom,
+  joinRoom,
+  updateRoomRules,
+} from './roomService';
 import {
   applyAnchorToRulesZones,
   areZonesAtDefaultValencia,
@@ -125,7 +148,10 @@ import {
   formatProjectBundle,
   getExportMimeAndExtension,
 } from './projectExportFormat';
-import { normalizeRouteToBox } from './shareCardCanvas';
+import {
+  computeShareCardMapBounds,
+  normalizeRouteToBox,
+} from './shareCardCanvas';
 import { extractRoomCodeFromQrPayload } from '../components/RoomQrScannerModal';
 import { DEFAULT_RULES, PlayerRecord, PlayerRole, RoomRules } from '../types/game';
 
@@ -1330,16 +1356,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         antiCampRemainingSec: 30,
       });
 
-      const hideById = Object.fromEntries(hidePhase.map((i) => [i.id, i]));
       assertCondition(
-        hideById.radar?.remainingSec === 12 &&
-          hideById.photo?.remainingSec === 27 &&
-          hideById.classic_hint?.remainingSec === 42 &&
-          hideById.beacon?.remainingSec === 102 &&
-          hideById.panic?.remainingSec === 552 &&
-          hideById.stealth?.remainingSec === 10 &&
-          !hideById.anticamp,
-        'En fase de escondite debe sumar el tiempo de escondite y ocultar quietud.'
+        hidePhase.length === 0,
+        'En fase de escondite los contadores de modificadores no deben empezar hasta que salga el buscador.'
       );
 
       const huntPhase = computeModifierCountdowns({
@@ -2321,6 +2340,492 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       return 'Calles OSM estrictas, velocidad humana, stamina finita con recuperación e IA táctica OK.';
+    }
+  );
+
+  await runCase(
+    'resilient_maps_strict_streets_and_late_spectator',
+    'Mapas sin API key con failover, tarjeta PNG con mapa, espera estricta de calles y espectador automático',
+    async () => {
+      // 1. Proveedores de mapa libres de watermark API-key y failover tras 3 errores
+      assertCondition(
+        MAP_TILE_PROVIDERS.length >= 3,
+        'Debe haber al menos 3 proveedores de mapa gratuitos.'
+      );
+      for (const provider of MAP_TILE_PROVIDERS) {
+        assertCondition(
+          !provider.url.includes('cartocdn.com') &&
+            !provider.url.includes('tile.openstreetmap.org/'),
+          `Proveedor bloqueado o con watermark detectado: ${provider.url}`
+        );
+      }
+
+      let tileState = { providerIdx: 0, consecutiveErrors: 0, lastSwitchAtMs: 0 };
+      const e1 = stepTileFailoverOnError(tileState, 5000);
+      assertCondition(!e1.switched && e1.nextState.consecutiveErrors === 1, '1er error no cambia proveedor');
+      const e2 = stepTileFailoverOnError(e1.nextState, 5200);
+      assertCondition(!e2.switched && e2.nextState.consecutiveErrors === 2, '2º error no cambia proveedor');
+      const e3 = stepTileFailoverOnError(e2.nextState, 5400);
+      assertCondition(
+        e3.switched && e3.nextState.providerIdx === 1 && e3.nextState.consecutiveErrors === 0,
+        '3er error consecutivo debe conmutar al proveedor de respaldo.'
+      );
+
+      // 2. Caja geográfica real para el mapa de la tarjeta PNG
+      const bounds = computeShareCardMapBounds({
+        routePoints: [
+          { lat: 39.4699, lng: -0.3763 },
+          { lat: 39.4712, lng: -0.3748 },
+        ],
+        extractionBeacon: {
+          lat: 39.4705,
+          lng: -0.3755,
+          radiusM: 25,
+          unlockAtSec: 60,
+        },
+      });
+      assertCondition(
+        bounds !== null &&
+          bounds.maxLat > bounds.minLat &&
+          bounds.maxLng > bounds.minLng,
+        'computeShareCardMapBounds debe devolver límites geográficos válidos.'
+      );
+
+      // 3. Pathfinding con fallback parcial + retención estricta de bots sin grafo
+      const graph = buildStreetGraphFromWays(
+        [
+          {
+            id: 'a_b',
+            points: [
+              { id: 'a', lat: 39.4700, lng: -0.3760 },
+              { id: 'b', lat: 39.4700, lng: -0.3753 },
+            ],
+          },
+          {
+            id: 'b_c',
+            points: [
+              { id: 'b', lat: 39.4700, lng: -0.3753 },
+              { id: 'c', lat: 39.4707, lng: -0.3753 },
+            ],
+          },
+          {
+            id: 'c_d',
+            points: [
+              { id: 'c', lat: 39.4707, lng: -0.3753 },
+              { id: 'd', lat: 39.4707, lng: -0.3760 },
+            ],
+          },
+        ],
+        39.47035,
+        -0.37565,
+        350
+      );
+      assertCondition(graph !== null, 'Debe construir el grafo de prueba.');
+      const partialPath = findStreetPath(graph!, 'a', 'd', { maxIterations: 2 });
+      assertCondition(
+        partialPath.length >= 2 && partialPath[0] === 'a',
+        'A* debe devolver camino parcial en calle aunque alcance maxIterations.'
+      );
+
+      const strictHold = stepBotVectors(
+        ['bot_solo_strict'],
+        {},
+        { lat: 39.47, lng: -0.376 },
+        { lat: 39.4703, lng: -0.3756 },
+        300,
+        1.0,
+        false,
+        {
+          roles: { bot_solo_strict: 'hider' },
+          isHuntPhase: true,
+          streetGraph: null,
+          requireStreetGraph: true,
+          nowMs: 50000,
+        }
+      );
+      assertCondition(
+        strictHold.nextVectors.bot_solo_strict.speedMps === 0 &&
+          strictHold.nextVectors.bot_solo_strict.lastIntent === 'hold',
+        'Sin grafo de calles y con requireStreetGraph=true, el bot debe esperar quieto sin cruzar edificios.'
+      );
+
+      // 4. Entrada tardía a partida activa en modo espectador automático
+      const prevSandbox = isSecretSandboxUnlocked();
+      const prevForceLocal = safeLocalGet('baliza_force_local_db_v1');
+      const prevRoomsRaw = safeLocalGet('escondite_urbano_local_rooms_v1');
+      try {
+        setSecretSandboxUnlocked(true);
+        const hostId = 'test_host_late_spec';
+        const lateId = 'test_late_joiner_spec';
+        const created = await createRoom(
+          { name: 'HostTest', emoji: '🧭', color: '#059669' },
+          structuredClone(DEFAULT_RULES),
+          hostId
+        );
+        const startedRules: RoomRules = {
+          ...created.room.rules,
+          matchState: {
+            active: true,
+            startedAt: new Date(Date.now() - 45000).toISOString(),
+            roles: { [hostId]: 'seeker' },
+            activeZones: normalizeZonesConfig(created.room.rules).zones,
+            caught: {},
+            winner: null,
+            winReason: null,
+            endedAt: null,
+          },
+        };
+        await updateRoomRules(created.room.id, startedRules);
+
+        const joined = await joinRoom(
+          created.room.code,
+          { name: 'Tardío', emoji: '👀', color: '#2563EB' },
+          lateId
+        );
+        assertCondition(
+          joined.joinedAsSpectator === true,
+          'Entrar con partida empezada debe marcar joinedAsSpectator=true.'
+        );
+        assertCondition(
+          joined.room.rules.matchState?.caught?.[lateId]?.byPlayerId === 'late_join',
+          'El jugador tardío debe registrarse como espectador con causa late_join.'
+        );
+      } finally {
+        setSecretSandboxUnlocked(prevSandbox);
+        if (prevForceLocal === null) safeLocalRemove('baliza_force_local_db_v1');
+        else safeLocalSet('baliza_force_local_db_v1', prevForceLocal);
+        if (prevRoomsRaw === null) safeLocalRemove('escondite_urbano_local_rooms_v1');
+        else safeLocalSet('escondite_urbano_local_rooms_v1', prevRoomsRaw);
+      }
+
+      // 5. Failover ante bloqueo silencioso de tiles (sin tileerror)
+      const stallSw = stepTileFailoverOnStall(e3.nextState, 8000);
+      assertCondition(
+        stallSw.switched && stallSw.nextState.providerIdx === 2,
+        'Un bloqueo silencioso tras enfriamiento debe conmutar al siguiente proveedor de tiles.'
+      );
+      const stallCooldown = stepTileFailoverOnStall(stallSw.nextState, 8500);
+      assertCondition(
+        !stallCooldown.switched,
+        'Durante el enfriamiento no debe rebotar de proveedor repetidamente.'
+      );
+
+      // 6. Control anti-aceleración al encoger la zona segura y desbloqueo en intersecciones
+      const firstTick = computeBotTickDeltaSec(null, 10000);
+      assertCondition(
+        !firstTick.shouldSkip && firstTick.dtSec === 1.0,
+        'El primer tick debe ejecutarse con dtSec=1.0.'
+      );
+      const shrinkBurstTick = computeBotTickDeltaSec(10000, 10120);
+      assertCondition(
+        shrinkBurstTick.shouldSkip && shrinkBurstTick.dtSec === 0,
+        'Una ráfaga <420ms durante el encogimiento de zona debe descartarse para evitar bots hiperrápidos.'
+      );
+      const normalTick = computeBotTickDeltaSec(10000, 11100);
+      assertCondition(
+        !normalTick.shouldSkip && Math.abs(normalTick.dtSec - 1.1) < 0.05,
+        'Un tick normal de ~1.1s debe conservar velocidad realista.'
+      );
+
+      const synthGrid = buildSyntheticStreetGrid(39.47035, -0.37565, 450);
+      assertCondition(
+        synthGrid.isSynthetic === true && synthGrid.nodeIds.length >= 16,
+        'La malla urbana de respaldo debe crear una red conectada de calles si Overpass falla.'
+      );
+
+      const tightEscape = pickStreetEscapeTargetNode(
+        graph!,
+        'b',
+        { lat: 39.47, lng: -0.376 },
+        { lat: 39.47035, lng: -0.37565 },
+        55,
+        []
+      );
+      assertCondition(
+        tightEscape !== null && tightEscape !== 'b',
+        'Incluso con zona segura estrecha, el bot debe encontrar un nodo vecino de huida.'
+      );
+
+      // Si un bot buscador está encima del nodo más cercano al objetivo, no debe congelarse en la intersección
+      const seekerAtNodeA: Record<string, BotMotionVector> = {
+        bot_solo_chaser: {
+          lat: 39.47,
+          lng: -0.376,
+          headingRad: 0,
+          speedMps: BOT_WALK_SPEED_MPS,
+          stamina: 1,
+          routeNodeIds: [],
+          replanAtMs: 0,
+        },
+      };
+      const chaserStep = stepBotVectors(
+        ['bot_solo_chaser'],
+        seekerAtNodeA,
+        { lat: 39.47, lng: -0.376 },
+        { lat: 39.47035, lng: -0.37565 },
+        300,
+        1.1,
+        false,
+        {
+          roles: { bot_solo_chaser: 'seeker' },
+          isHuntPhase: true,
+          streetGraph: graph!,
+          requireStreetGraph: true,
+          humanPos: {
+            id: 'human_close',
+            lat: 39.47,
+            lng: -0.37582, // ~15m al este sobre el tramo a->b (nearestNodeId === 'a')
+            isStill: false,
+            cloakActive: false,
+          },
+          nowMs: 60000,
+        }
+      );
+      const movedVec = chaserStep.nextVectors.bot_solo_chaser;
+      assertCondition(
+        movedVec.lng > -0.376 + 0.00001,
+        'Un bot en la intersección más próxima al objetivo debe seguir avanzando por el tramo sin congelarse.'
+      );
+
+      return 'Mapas con failover, ritmo estable al encoger zona, calles antiatasco y espectador tardío OK.';
+    }
+  );
+
+  await runCase(
+    'rlgl_and_supply_drops',
+    'Modos Luz Verde/Roja y Drops en calles accesibles',
+    () => {
+      // 1. Ciclo determinista sincronizado de Luz Verde -> Ámbar -> Luz Roja
+      const startMs = 1770000000000;
+      let sawGreen = false;
+      let sawWarning = false;
+      let sawRed = false;
+      for (let t = 0; t <= 26; t += 0.5) {
+        const snapA = evaluateRedLightGreenLight({
+          huntElapsedSec: t,
+          startedAtMs: startMs,
+          greenSec: 12,
+          redSec: 6,
+        });
+        const snapB = evaluateRedLightGreenLight({
+          huntElapsedSec: t,
+          startedAtMs: startMs,
+          greenSec: 12,
+          redSec: 6,
+        });
+        assertCondition(
+          snapA.phase === snapB.phase && snapA.cycleIndex === snapB.cycleIndex,
+          'El estado Luz Verde/Roja debe ser idéntico entre dispositivos sincronizados.'
+        );
+        if (snapA.phase === 'green') sawGreen = true;
+        if (snapA.phase === 'warning') sawWarning = true;
+        if (snapA.phase === 'red') sawRed = true;
+      }
+      assertCondition(
+        sawGreen && sawWarning && sawRed,
+        'Luz Verde/Roja debe recorrer las fases verde, aviso ámbar y luz roja.'
+      );
+
+      // 2. En Luz Roja, los bots fugitivos se congelan pero los buscadores siguen moviéndose
+      const grid = buildSyntheticStreetGrid(39.47035, -0.37565, 320);
+      const n0 = grid.nodes[grid.nodeIds[0]];
+      const n1 = grid.nodes[grid.nodeIds[grid.nodeIds.length - 1]];
+      const initialVecs: Record<string, BotMotionVector> = {
+        bot_rlgl_hider: {
+          lat: n0.lat,
+          lng: n0.lng,
+          headingRad: 0,
+          speedMps: BOT_WALK_SPEED_MPS,
+          stamina: 1,
+          routeNodeIds: [],
+          replanAtMs: 0,
+        },
+        bot_rlgl_seeker: {
+          lat: n1.lat,
+          lng: n1.lng,
+          headingRad: 0,
+          speedMps: BOT_WALK_SPEED_MPS,
+          stamina: 1,
+          routeNodeIds: [],
+          replanAtMs: 0,
+        },
+      };
+      const redStep = stepBotVectors(
+        ['bot_rlgl_hider', 'bot_rlgl_seeker'],
+        initialVecs,
+        { lat: 39.47035, lng: -0.37565 },
+        { lat: 39.47035, lng: -0.37565 },
+        320,
+        1.1,
+        false,
+        {
+          roles: {
+            bot_rlgl_hider: 'hider',
+            bot_rlgl_seeker: 'seeker',
+          },
+          isHuntPhase: true,
+          streetGraph: grid,
+          requireStreetGraph: true,
+          redLightPhase: 'red',
+          nowMs: 15000,
+        }
+      );
+      const hiderMovedM = distanceMeters(
+        n0.lat,
+        n0.lng,
+        redStep.nextVectors.bot_rlgl_hider.lat,
+        redStep.nextVectors.bot_rlgl_hider.lng
+      );
+      const seekerMovedM = distanceMeters(
+        n1.lat,
+        n1.lng,
+        redStep.nextVectors.bot_rlgl_seeker.lat,
+        redStep.nextVectors.bot_rlgl_seeker.lng
+      );
+      assertCondition(
+        hiderMovedM < 0.01 && redStep.nextVectors.bot_rlgl_hider.speedMps === 0,
+        'En Luz Roja los fugitivos deben quedar completamente quietos.'
+      );
+      assertCondition(
+        seekerMovedM > 0.5,
+        'En Luz Roja los buscadores deben poder seguir moviéndose.'
+      );
+
+      // 3. Drops en lugares accesibles dentro de la zona segura y búsqueda de bots hacia ellos
+      const safeCenter = { lat: 39.47035, lng: -0.37565 };
+      const safeRadiusM = 280;
+      const accessiblePt = pickAccessibleStreetPointInZone(
+        grid,
+        safeCenter,
+        safeRadiusM * 0.8
+      );
+      assertCondition(
+        accessiblePt !== null &&
+          distanceMeters(
+            safeCenter.lat,
+            safeCenter.lng,
+            accessiblePt.lat,
+            accessiblePt.lng
+          ) <=
+            safeRadiusM * 0.8 + 5,
+        'El punto accesible para drop debe quedar dentro del radio seguro sobre el grafo de calles.'
+      );
+
+      const dropPt = computeDropSpawnPoint({
+        streetGraph: grid,
+        safeCenter,
+        safeRadiusM,
+        existingDrops: accessiblePt ? [accessiblePt] : [],
+      });
+      const snappedDrop = snapToStreet(grid, dropPt.lat, dropPt.lng);
+      assertCondition(
+        Boolean(snappedDrop && snappedDrop.distToStreetM <= 12) &&
+          distanceMeters(
+            safeCenter.lat,
+            safeCenter.lng,
+            dropPt.lat,
+            dropPt.lng
+          ) <= safeRadiusM,
+        'computeDropSpawnPoint debe colocar el drop sobre calle accesible dentro de la zona.'
+      );
+
+      const centerStartSnap = snapToStreet(grid, safeCenter.lat, safeCenter.lng);
+      const nearDropPt = computeDropSpawnPoint({
+        streetGraph: grid,
+        safeCenter,
+        safeRadiusM: 120,
+      });
+      const dropSeekStep = stepBotVectors(
+        ['bot_rlgl_hider'],
+        {
+          bot_rlgl_hider: {
+            lat: centerStartSnap?.lat ?? safeCenter.lat,
+            lng: centerStartSnap?.lng ?? safeCenter.lng,
+            headingRad: 0,
+            speedMps: BOT_WALK_SPEED_MPS,
+            stamina: 1,
+            routeNodeIds: [],
+            replanAtMs: 0,
+          },
+        },
+        safeCenter,
+        safeCenter,
+        320,
+        1.1,
+        false,
+        {
+          roles: { bot_rlgl_hider: 'hider' },
+          isHuntPhase: true,
+          streetGraph: grid,
+          requireStreetGraph: true,
+          redLightPhase: 'green',
+          activeSupplyDrops: [
+            {
+              id: 'drop_test_1',
+              lat: nearDropPt.lat,
+              lng: nearDropPt.lng,
+            },
+          ],
+          nowMs: 22000,
+        }
+      );
+      assertCondition(
+        dropSeekStep.nextVectors.bot_rlgl_hider.lastIntent === 'drop',
+        'Con un drop activo en Luz Verde, un bot debe dirigir su ruta hacia el drop.'
+      );
+
+      // 4. Chips de HUD y presets integrados
+      const chips = computeModifierCountdowns({
+        isHuntPhase: true,
+        hideRemainingSec: 0,
+        huntElapsedSec: 18,
+        roundRemainingSec: 300,
+        timeVictoryEnabled: true,
+        myRole: 'hider',
+        isSpectator: false,
+        matchEnded: false,
+        radarEnabled: false,
+        radarIntervalSec: 20,
+        hunterPhotoEnabled: false,
+        hunterPhotoDelaySec: 15,
+        isPhotoChallengeActive: false,
+        photoChallengeRemainingSec: 0,
+        hasPhotoChallengeFinished: false,
+        classicHintsEnabled: false,
+        classicHintIntervalSec: 30,
+        classicHintRevealRemainingSec: 0,
+        beaconEnabled: false,
+        isBeaconUnlocked: false,
+        beaconUnlockRemainingSec: 0,
+        panicEndgameEnabled: false,
+        isPanicActive: false,
+        panicWindowSec: 60,
+        panicPingIntervalSec: 15,
+        stealthStillEnabled: false,
+        isMyStealthStill: false,
+        stealthRemainingSec: null,
+        antiCampEnabled: false,
+        antiCampEliminate: false,
+        isMyCampExposed: false,
+        antiCampRemainingSec: null,
+        redLightEnabled: true,
+        redLightPhase: 'red',
+        redLightRemainingSec: 5,
+        supplyDropsEnabled: true,
+        activeDropsCount: 1,
+        nextDropRemainingSec: null,
+      });
+      const hasRlglChip = chips.some((c) => c.id === 'rlgl' && c.status === 'active');
+      const hasDropChip = chips.some((c) => c.id === 'drops' && c.label === 'x1');
+      const hasPresets =
+        BUILT_IN_PRESETS.some((p) => p.id === 'builtin_red_light') &&
+        BUILT_IN_PRESETS.some((p) => p.id === 'builtin_supply_drops');
+      assertCondition(
+        hasRlglChip && hasDropChip && hasPresets,
+        'Los chips del HUD y presets integrados de ambos modos deben estar presentes.'
+      );
+
+      return 'Luz Verde/Roja sincronizada, congelación de fugitivos y drops en calles accesibles OK.';
     }
   );
 

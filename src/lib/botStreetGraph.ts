@@ -1,3 +1,4 @@
+import { safeLocalGet, safeLocalSet } from './safeStorage';
 import { distanceMeters } from './zones';
 
 export interface StreetNode {
@@ -18,6 +19,7 @@ export interface StreetGraph {
   nodes: Record<string, StreetNode>;
   adj: Record<string, StreetNeighbor[]>;
   nodeIds: string[];
+  isSynthetic?: boolean;
 }
 
 export interface RawStreetWay {
@@ -34,17 +36,116 @@ interface OverpassElement {
 }
 
 const OVERPASS_ENDPOINTS = [
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ];
 
+const STREET_CACHE_KEY = 'baliza_street_graph_cache_v1';
 const graphCache = new Map<string, StreetGraph>();
 const inflightQueries = new Map<string, Promise<StreetGraph | null>>();
 
 function getCacheKey(lat: number, lng: number, radiusM: number): string {
-  const bucketR = Math.max(400, Math.round(radiusM / 150) * 150);
+  const bucketR = Math.max(400, Math.round(radiusM / 200) * 200);
   return `${lat.toFixed(3)}:${lng.toFixed(3)}:${bucketR}`;
+}
+
+interface CachedStreetEntry {
+  key: string;
+  savedAt: number;
+  centerLat: number;
+  centerLng: number;
+  radiusM: number;
+  ways: Array<Array<[number, number]>>;
+}
+
+function readPersistentStreetGraph(key: string): StreetGraph | null {
+  try {
+    const raw = safeLocalGet(STREET_CACHE_KEY);
+    if (!raw) return null;
+    const entries = JSON.parse(raw) as CachedStreetEntry[];
+    if (!Array.isArray(entries)) return null;
+    const hit = entries.find((e) => e.key === key);
+    if (!hit || !Array.isArray(hit.ways) || hit.ways.length === 0) return null;
+    const rawWays: RawStreetWay[] = hit.ways.map((pts, idx) => ({
+      id: `cached_${idx}`,
+      points: pts.map(([lat, lng]) => ({ lat, lng })),
+    }));
+    const graph = buildStreetGraphFromWays(
+      rawWays,
+      hit.centerLat,
+      hit.centerLng,
+      hit.radiusM
+    );
+    if (graph) {
+      graphCache.set(key, graph);
+    }
+    return graph;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistentStreetGraph(
+  key: string,
+  centerLat: number,
+  centerLng: number,
+  radiusM: number,
+  elements: OverpassElement[]
+): void {
+  try {
+    const osmNodes = new Map<number, [number, number]>();
+    for (const el of elements) {
+      if (
+        el.type === 'node' &&
+        typeof el.id === 'number' &&
+        typeof el.lat === 'number' &&
+        typeof el.lon === 'number'
+      ) {
+        osmNodes.set(el.id, [
+          Number(el.lat.toFixed(6)),
+          Number(el.lon.toFixed(6)),
+        ]);
+      }
+    }
+    const compactWays: Array<Array<[number, number]>> = [];
+    for (const el of elements) {
+      if (el.type !== 'way' || !Array.isArray(el.nodes) || el.nodes.length < 2) {
+        continue;
+      }
+      const pts: Array<[number, number]> = [];
+      for (const nid of el.nodes) {
+        const coords = osmNodes.get(nid);
+        if (coords) pts.push(coords);
+      }
+      if (pts.length >= 2) {
+        compactWays.push(pts);
+      }
+      if (compactWays.length >= 900) break;
+    }
+    if (compactWays.length === 0) return;
+
+    const raw = safeLocalGet(STREET_CACHE_KEY);
+    const existing = raw ? (JSON.parse(raw) as CachedStreetEntry[]) : [];
+    const filtered = Array.isArray(existing)
+      ? existing.filter((e) => e && e.key !== key)
+      : [];
+    const next: CachedStreetEntry[] = [
+      {
+        key,
+        savedAt: Date.now(),
+        centerLat,
+        centerLng,
+        radiusM,
+        ways: compactWays,
+      },
+      ...filtered,
+    ].slice(0, 2);
+    safeLocalSet(STREET_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignorar cuota de almacenamiento llena
+  }
 }
 
 /**
@@ -55,7 +156,8 @@ export function buildStreetGraphFromWays(
   ways: RawStreetWay[],
   centerLat: number,
   centerLng: number,
-  radiusM: number
+  radiusM: number,
+  isSynthetic = false
 ): StreetGraph | null {
   const nodes: Record<string, StreetNode> = {};
   const adj: Record<string, StreetNeighbor[]> = {};
@@ -148,6 +250,7 @@ export function buildStreetGraphFromWays(
     nodes: prunedNodes,
     adj: prunedAdj,
     nodeIds: bestComponent,
+    ...(isSynthetic ? { isSynthetic: true } : {}),
   };
 }
 
@@ -190,8 +293,69 @@ export function buildStreetGraphFromOverpass(
 }
 
 /**
+ * Malla ortogonal de emergencia para evitar congelar los bots si todos los espejos Overpass
+ * están caídos o sin red; en cuanto llega OSM real, los bots se reenganchan a las calles reales.
+ */
+export function buildSyntheticStreetGrid(
+  centerLat: number,
+  centerLng: number,
+  radiusM: number
+): StreetGraph {
+  const spanM = Math.max(360, Math.min(1400, Math.round(radiusM + 100)));
+  const stepM = Math.max(48, Math.min(75, Math.round(spanM / 8)));
+  const steps = Math.max(4, Math.min(10, Math.floor(spanM / stepM)));
+  const metersPerDegLat = 111320;
+  const metersPerDegLng = Math.max(
+    20000,
+    111320 * Math.cos((centerLat * Math.PI) / 180)
+  );
+
+  const ways: RawStreetWay[] = [];
+  for (let row = -steps; row <= steps; row++) {
+    const pts: Array<{ id: string; lat: number; lng: number }> = [];
+    const lat = centerLat + (row * stepM) / metersPerDegLat;
+    for (let col = -steps; col <= steps; col++) {
+      const lng = centerLng + (col * stepM) / metersPerDegLng;
+      pts.push({ id: `grid_${row}_${col}`, lat, lng });
+    }
+    ways.push({ id: `row_${row}`, points: pts });
+  }
+  for (let col = -steps; col <= steps; col++) {
+    const pts: Array<{ id: string; lat: number; lng: number }> = [];
+    const lng = centerLng + (col * stepM) / metersPerDegLng;
+    for (let row = -steps; row <= steps; row++) {
+      const lat = centerLat + (row * stepM) / metersPerDegLat;
+      pts.push({ id: `grid_${row}_${col}`, lat, lng });
+    }
+    ways.push({ id: `col_${col}`, points: pts });
+  }
+
+  const graph = buildStreetGraphFromWays(ways, centerLat, centerLng, spanM, true);
+  if (graph) return graph;
+  return {
+    centerLat,
+    centerLng,
+    radiusM: spanM,
+    nodes: {
+      grid_c: { id: 'grid_c', lat: centerLat, lng: centerLng },
+      grid_n: {
+        id: 'grid_n',
+        lat: centerLat + 55 / metersPerDegLat,
+        lng: centerLng,
+      },
+    },
+    adj: {
+      grid_c: [{ to: 'grid_n', distM: 55 }],
+      grid_n: [{ to: 'grid_c', distM: 55 }],
+    },
+    nodeIds: ['grid_c', 'grid_n'],
+    isSynthetic: true,
+  };
+}
+
+/**
  * Descarga las calles caminables alrededor de la zona desde OpenStreetMap (Overpass)
- * con caché en memoria y respaldo automático entre espejos públicos.
+ * compitiendo en paralelo entre espejos y con caché persistente.
  */
 export async function fetchStreetGraphForZone(
   lat: number,
@@ -200,49 +364,69 @@ export async function fetchStreetGraphForZone(
 ): Promise<StreetGraph | null> {
   if (typeof fetch !== 'function') return null;
 
-  const queryRadius = Math.max(450, Math.min(2200, Math.round(radiusM + 260)));
+  const queryRadius = Math.max(400, Math.min(1300, Math.round(radiusM + 180)));
   const cacheKey = getCacheKey(lat, lng, queryRadius);
   const cached = graphCache.get(cacheKey);
   if (cached) return cached;
+
+  const persisted = readPersistentStreetGraph(cacheKey);
+  if (persisted) return persisted;
 
   const existingPromise = inflightQueries.get(cacheKey);
   if (existingPromise) return existingPromise;
 
   const promise = (async (): Promise<StreetGraph | null> => {
-    const query = `[out:json][timeout:12];way["highway"]["highway"!~"motorway|trunk|motorway_link|trunk_link|construction|proposed|raceway|corridor"][!"indoor"][!"building"]["area"!~"yes"](around:${queryRadius},${lat.toFixed(6)},${lng.toFixed(6)});(._;>;);out skel qt;`;
+    const query = `[out:json][timeout:10];way["highway"]["highway"!~"motorway|trunk|motorway_link|trunk_link|construction|proposed|raceway|corridor"][!"indoor"][!"building"]["area"!~"yes"](around:${queryRadius},${lat.toFixed(6)},${lng.toFixed(6)});(._;>;);out skel qt;`;
 
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-      const controller = new AbortController();
-      const timeoutId = globalThis.setTimeout(() => controller.abort(), 9500);
+    const controllers = OVERPASS_ENDPOINTS.map(() => new AbortController());
+    let settled = false;
+
+    const tasks = OVERPASS_ENDPOINTS.map(async (endpoint, idx) => {
+      const controller = controllers[idx];
+      const timeoutId = globalThis.setTimeout(() => controller.abort(), 11000);
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: {
+            Accept: 'application/json, */*',
             'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
           },
           body: `data=${encodeURIComponent(query)}`,
           signal: controller.signal,
         });
-        if (!res.ok) continue;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as { elements?: OverpassElement[] };
-        if (!Array.isArray(json.elements) || json.elements.length === 0) continue;
+        if (!Array.isArray(json.elements) || json.elements.length === 0) {
+          throw new Error('Empty elements');
+        }
         const graph = buildStreetGraphFromOverpass(
           json.elements,
           lat,
           lng,
           queryRadius
         );
-        if (graph && graph.nodeIds.length >= 6) {
-          graphCache.set(cacheKey, graph);
-          return graph;
+        if (!graph || graph.nodeIds.length < 6) {
+          throw new Error('Graph too small');
         }
-      } catch {
-        // Probar siguiente espejo Overpass
+        if (!settled) {
+          settled = true;
+          controllers.forEach((c, cIdx) => {
+            if (cIdx !== idx) c.abort();
+          });
+          graphCache.set(cacheKey, graph);
+          writePersistentStreetGraph(cacheKey, lat, lng, queryRadius, json.elements);
+        }
+        return graph;
       } finally {
         globalThis.clearTimeout(timeoutId);
       }
+    });
+
+    try {
+      return await Promise.any(tasks);
+    } catch {
+      return null;
     }
-    return null;
   })();
 
   inflightQueries.set(cacheKey, promise);
@@ -360,6 +544,89 @@ export function findNearestStreetNodeId(
   return bestId;
 }
 
+/**
+ * Elige un punto aleatorio sobre calles/plazas transitables del grafo dentro de `maxRadiusM`
+ * manteniendo separación respecto a otros puntos activos (ideal para Drops accesibles).
+ */
+export function pickAccessibleStreetPointInZone(
+  graph: StreetGraph,
+  safeCenter: { lat: number; lng: number },
+  maxRadiusM: number,
+  avoidPoints: Array<{ lat: number; lng: number }> = []
+): { lat: number; lng: number } | null {
+  if (graph.nodeIds.length === 0) return null;
+  const limitM = Math.max(15, maxRadiusM);
+  const minClearanceM = Math.min(45, Math.max(16, limitM * 0.25));
+
+  const insideEdges: Array<{
+    aLat: number;
+    aLng: number;
+    bLat: number;
+    bLng: number;
+  }> = [];
+
+  for (const aId of graph.nodeIds) {
+    const a = graph.nodes[aId];
+    if (!a) continue;
+    if (distanceMeters(a.lat, a.lng, safeCenter.lat, safeCenter.lng) > limitM) {
+      continue;
+    }
+    for (const nb of graph.adj[aId] || []) {
+      if (aId > nb.to) continue;
+      const b = graph.nodes[nb.to];
+      if (!b) continue;
+      if (distanceMeters(b.lat, b.lng, safeCenter.lat, safeCenter.lng) <= limitM) {
+        insideEdges.push({ aLat: a.lat, aLng: a.lng, bLat: b.lat, bLng: b.lng });
+      }
+    }
+  }
+
+  if (insideEdges.length > 0) {
+    let bestPoint: { lat: number; lng: number } | null = null;
+    let bestMinDist = -1;
+    const sampleCount = Math.min(24, insideEdges.length * 2);
+    for (let i = 0; i < sampleCount; i++) {
+      const edge = insideEdges[Math.floor(Math.random() * insideEdges.length)];
+      const t = 0.15 + Math.random() * 0.7;
+      const cand = {
+        lat: edge.aLat + (edge.bLat - edge.aLat) * t,
+        lng: edge.aLng + (edge.bLng - edge.aLng) * t,
+      };
+      if (distanceMeters(cand.lat, cand.lng, safeCenter.lat, safeCenter.lng) > limitM) {
+        continue;
+      }
+      if (avoidPoints.length === 0) return cand;
+      let minDist = Infinity;
+      for (const ap of avoidPoints) {
+        const d = distanceMeters(cand.lat, cand.lng, ap.lat, ap.lng);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist >= minClearanceM) return cand;
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestPoint = cand;
+      }
+    }
+    if (bestPoint) return bestPoint;
+  }
+
+  const insideNodes = graph.nodeIds.filter((id) => {
+    const n = graph.nodes[id];
+    return n && distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng) <= limitM;
+  });
+  if (insideNodes.length > 0) {
+    const picked = graph.nodes[insideNodes[Math.floor(Math.random() * insideNodes.length)]];
+    return { lat: picked.lat, lng: picked.lng };
+  }
+
+  const nearestId = findNearestStreetNodeId(graph, safeCenter.lat, safeCenter.lng);
+  if (nearestId && graph.nodes[nearestId]) {
+    const n = graph.nodes[nearestId];
+    return { lat: n.lat, lng: n.lng };
+  }
+  return null;
+}
+
 function reconstructStreetPath(
   cameFrom: Map<string, string>,
   endNodeId: string
@@ -450,7 +717,7 @@ export function findStreetPath(
 
   const maxIter = options?.maxIterations ?? 15000;
   let bestFallbackNode: string | null = null;
-  let bestFallbackDist = startH;
+  let bestFallbackDist = Infinity;
 
   let iter = 0;
   while (openHeap.size > 0 && iter < maxIter) {
@@ -521,7 +788,8 @@ export function findStreetPath(
 }
 
 /**
- * Elige un nodo de calle inteligente para escapar de un buscador manteniendo la ruta dentro de zona segura.
+ * Elige un nodo de calle inteligente para escapar de un buscador manteniendo la ruta dentro de zona segura,
+ * con respaldos progresivos para no quedarse bloqueado si la zona es estrecha o las manzanas son irregulares.
  */
 export function pickStreetEscapeTargetNode(
   graph: StreetGraph,
@@ -536,17 +804,17 @@ export function pickStreetEscapeTargetNode(
   const recentSet = new Set(recentNodeIds);
   const maxSafeM = Math.max(30, safeRadiusM * 0.84);
 
-  // Explorar vecindario de hasta 3 saltos para encontrar intersecciones de huida reales
+  // Explorar vecindario de hasta 4 saltos para encontrar intersecciones de huida reales
   const candidates = new Set<string>();
   const frontier: Array<{ id: string; depth: number }> = [{ id: fromNodeId, depth: 0 }];
   const visited = new Set<string>([fromNodeId]);
 
-  while (frontier.length > 0 && candidates.size < 36) {
+  while (frontier.length > 0 && candidates.size < 48) {
     const cur = frontier.shift()!;
     if (cur.depth >= 1) {
       candidates.add(cur.id);
     }
-    if (cur.depth < 3) {
+    if (cur.depth < 4) {
       for (const nb of graph.adj[cur.id] || []) {
         if (!visited.has(nb.to)) {
           visited.add(nb.to);
@@ -562,8 +830,6 @@ export function pickStreetEscapeTargetNode(
     candidates.add(graph.nodeIds[i]);
   }
 
-  let bestId: string | null = null;
-  let bestScore = -Infinity;
   const currentThreatDist = distanceMeters(
     fromNode.lat,
     fromNode.lng,
@@ -571,34 +837,67 @@ export function pickStreetEscapeTargetNode(
     threatPos.lng
   );
 
-  for (const id of candidates) {
-    if (id === fromNodeId) continue;
-    const n = graph.nodes[id];
-    const distFromSafe = distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng);
-    if (distFromSafe > maxSafeM) continue;
+  const scorePass = (
+    safeLimitM: number,
+    minSelfDistM: number,
+    maxSelfDistM: number
+  ): string | null => {
+    let bestId: string | null = null;
+    let bestScore = -Infinity;
+    for (const id of candidates) {
+      if (id === fromNodeId) continue;
+      const n = graph.nodes[id];
+      if (!n) continue;
+      const distFromSafe = distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng);
+      if (distFromSafe > safeLimitM) continue;
 
+      const distToThreat = distanceMeters(n.lat, n.lng, threatPos.lat, threatPos.lng);
+      const distFromSelf = distanceMeters(n.lat, n.lng, fromNode.lat, fromNode.lng);
+      if (distFromSelf < minSelfDistM || distFromSelf > maxSelfDistM) continue;
+
+      let score = distToThreat * 1.4 - distFromSelf * 0.25;
+      if (distToThreat > currentThreatDist + 15) {
+        score += 35;
+      }
+      if (distFromSafe > safeRadiusM * 0.72) {
+        score -= (distFromSafe - safeRadiusM * 0.72) * 1.1;
+      }
+      if (recentSet.has(id)) {
+        score -= 45;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
+      }
+    }
+    return bestId;
+  };
+
+  const strictChoice = scorePass(maxSafeM, 12, 260);
+  if (strictChoice) return strictChoice;
+
+  const relaxedChoice = scorePass(Math.max(40, safeRadiusM * 0.96), 3, 450);
+  if (relaxedChoice) return relaxedChoice;
+
+  // Último respaldo: vecino directo más seguro / alejado de la amenaza
+  const neighbors = graph.adj[fromNodeId] || [];
+  let bestNb: string | null = null;
+  let bestNbScore = -Infinity;
+  for (const nb of neighbors) {
+    const n = graph.nodes[nb.to];
+    if (!n) continue;
     const distToThreat = distanceMeters(n.lat, n.lng, threatPos.lat, threatPos.lng);
-    const distFromSelf = distanceMeters(n.lat, n.lng, fromNode.lat, fromNode.lng);
-    if (distFromSelf < 12 || distFromSelf > 260) continue;
-
-    let score = distToThreat * 1.4 - distFromSelf * 0.25;
-    if (distToThreat > currentThreatDist + 15) {
-      score += 35;
-    }
-    // Evitar quedar demasiado arrinconado en el borde
-    if (distFromSafe > safeRadiusM * 0.72) {
-      score -= (distFromSafe - safeRadiusM * 0.72) * 1.1;
-    }
-    if (recentSet.has(id)) {
-      score -= 45;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = id;
+    const distFromSafe = distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng);
+    const score =
+      distToThreat * 1.3 -
+      Math.max(0, distFromSafe - safeRadiusM * 0.85) * 1.8 -
+      (recentSet.has(nb.to) ? 25 : 0);
+    if (score > bestNbScore) {
+      bestNbScore = score;
+      bestNb = nb.to;
     }
   }
-
-  return bestId;
+  return bestNb;
 }
 
 /**
@@ -612,26 +911,44 @@ export function pickStreetPatrolTargetNode(
   recentNodeIds: string[] = [],
   seedIndex = 0
 ): string | null {
-  const maxSafeM = Math.max(25, safeRadiusM * 0.82);
+  const fromNode = graph.nodes[fromNodeId];
+  if (!fromNode) return null;
+  const maxSafeM = Math.max(25, safeRadiusM * 0.84);
   const recentSet = new Set(recentNodeIds);
   const neighbors = graph.adj[fromNodeId] || [];
 
-  // Si hay nodos en la zona a distancia media (40-180m), elegir uno para tener una ruta coherente de varios giros
-  const midTargets: string[] = [];
+  const poolSet = new Set<string>();
+  const bfs: Array<{ id: string; depth: number }> = [{ id: fromNodeId, depth: 0 }];
+  const seen = new Set<string>([fromNodeId]);
+  while (bfs.length > 0 && poolSet.size < 40) {
+    const cur = bfs.shift()!;
+    if (cur.depth >= 2) {
+      poolSet.add(cur.id);
+    }
+    if (cur.depth < 4) {
+      for (const nb of graph.adj[cur.id] || []) {
+        if (!seen.has(nb.to)) {
+          seen.add(nb.to);
+          bfs.push({ id: nb.to, depth: cur.depth + 1 });
+        }
+      }
+    }
+  }
+
   const step = Math.max(1, Math.floor(graph.nodeIds.length / 28));
   for (let i = 0; i < graph.nodeIds.length; i += step) {
-    const id = graph.nodeIds[(i + seedIndex * 3) % graph.nodeIds.length];
+    poolSet.add(graph.nodeIds[(i + seedIndex * 3) % graph.nodeIds.length]);
+  }
+
+  const midTargets: string[] = [];
+  for (const id of poolSet) {
     if (id === fromNodeId || recentSet.has(id)) continue;
     const n = graph.nodes[id];
+    if (!n) continue;
     const dSafe = distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng);
     if (dSafe > maxSafeM) continue;
-    const dSelf = distanceMeters(
-      n.lat,
-      n.lng,
-      graph.nodes[fromNodeId].lat,
-      graph.nodes[fromNodeId].lng
-    );
-    if (dSelf >= 35 && dSelf <= 220) {
+    const dSelf = distanceMeters(n.lat, n.lng, fromNode.lat, fromNode.lng);
+    if (dSelf >= 25 && dSelf <= 240) {
       midTargets.push(id);
     }
   }
@@ -640,23 +957,67 @@ export function pickStreetPatrolTargetNode(
     return midTargets[Math.floor(Math.random() * midTargets.length)];
   }
 
-  // Si no hay nodos a media distancia, avanzar a un vecino directo que no sea recién visitado
+  // Si no hay nodos a media distancia (zona pequeña o periferia), avanzar hacia un vecino dentro de zona o hacia el centro
   const safeNeighbors = neighbors.filter((nb) => {
     const n = graph.nodes[nb.to];
     return (
       n &&
-      distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng) <= maxSafeM
+      distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng) <=
+        Math.max(30, safeRadiusM * 0.94)
     );
   });
   const freshNeighbors = safeNeighbors.filter((nb) => !recentSet.has(nb.to));
-  const pool =
-    freshNeighbors.length > 0
-      ? freshNeighbors
-      : safeNeighbors.length > 0
-      ? safeNeighbors
-      : neighbors;
-  if (pool.length === 0) return null;
-  return pool[Math.floor(Math.random() * pool.length)].to;
+  if (freshNeighbors.length > 0) {
+    return freshNeighbors[Math.floor(Math.random() * freshNeighbors.length)].to;
+  }
+  if (safeNeighbors.length > 0) {
+    return safeNeighbors[Math.floor(Math.random() * safeNeighbors.length)].to;
+  }
+  if (neighbors.length === 0) return null;
+
+  // Elegir el vecino que acerque más al centro seguro cuando el bot está en el borde
+  let bestTowardSafe = neighbors[0].to;
+  let bestSafeDist = Infinity;
+  for (const nb of neighbors) {
+    const n = graph.nodes[nb.to];
+    if (!n) continue;
+    const d = distanceMeters(n.lat, n.lng, safeCenter.lat, safeCenter.lng);
+    if (d < bestSafeDist) {
+      bestSafeDist = d;
+      bestTowardSafe = nb.to;
+    }
+  }
+  return bestTowardSafe;
+}
+
+/**
+ * Elige el vecino conectado de `fromNodeId` que más aproxima hacia un punto objetivo cuando
+ * `findStreetPath` devuelve ruta trivial de un solo nodo.
+ */
+export function pickNextNeighborTowardPoint(
+  graph: StreetGraph,
+  fromNodeId: string,
+  targetLat: number,
+  targetLng: number,
+  recentNodeIds: string[] = []
+): string | null {
+  const neighbors = graph.adj[fromNodeId] || [];
+  if (neighbors.length === 0) return null;
+  const recentSet = new Set(recentNodeIds);
+  let bestId: string | null = null;
+  let bestScore = Infinity;
+
+  for (const nb of neighbors) {
+    const n = graph.nodes[nb.to];
+    if (!n) continue;
+    const dist = distanceMeters(n.lat, n.lng, targetLat, targetLng);
+    const penalty = neighbors.length > 1 && recentSet.has(nb.to) ? 14 : 0;
+    if (dist + penalty < bestScore) {
+      bestScore = dist + penalty;
+      bestId = nb.to;
+    }
+  }
+  return bestId;
 }
 
 /**

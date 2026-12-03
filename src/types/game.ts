@@ -43,7 +43,27 @@ export interface ExtractionBeacon {
 
 export interface CaughtRecord {
   at: string;
-  byPlayerId: string | 'storm' | 'anticheat' | 'photo' | 'camp';
+  byPlayerId:
+    | string
+    | 'storm'
+    | 'anticheat'
+    | 'photo'
+    | 'camp'
+    | 'red_light'
+    | 'late_join';
+}
+
+export type DropRewardKind = 'tbd' | 'ability_charge';
+
+export interface SupplyDropRecord {
+  id: string;
+  lat: number;
+  lng: number;
+  radiusM: number;
+  spawnedAt: string;
+  rewardKind: DropRewardKind;
+  collectedByPlayerId?: string | null;
+  collectedAt?: string | null;
 }
 
 export interface InfectedRecord {
@@ -113,6 +133,9 @@ export interface MatchState {
   hideTimeSec?: number;
   extractionBeacon?: ExtractionBeacon | null;
   photoChallenge?: PhotoChallengeState | null;
+  supplyDrops?: SupplyDropRecord[];
+  dropsCollectedBy?: Record<string, number>;
+  dropBonusChargesBy?: Record<string, number>;
   winner?: MatchWinner | null;
   winReason?: MatchWinReason | null;
   endedAt?: string | null;
@@ -162,6 +185,16 @@ export interface RoomModifiers {
   radioAudience?: RadioAudience;
   radioClearRangeM?: number;
   radioMaxRangeM?: number;
+  // Nuevos modos: Luz Verde Luz Roja y Drops en zona accesible
+  redLightGreenLightEnabled?: boolean;
+  rlglGreenSec?: number;
+  rlglRedSec?: number;
+  rlglEliminate?: boolean;
+  supplyDropsEnabled?: boolean;
+  dropIntervalSec?: number;
+  dropMaxActive?: number;
+  dropPickupRadiusM?: number;
+  dropRewardKind?: DropRewardKind;
   testJoystickEnabled?: boolean;
   testJoystickDefaultSpeed?: 'walk' | 'run' | 'fast';
 }
@@ -178,6 +211,7 @@ export interface PlayerLocationPayload {
   locationDisabled?: boolean;
   isStill?: boolean;
   campExposed?: boolean;
+  rlglExposed?: boolean;
   batteryLevel?: number;
   batteryCharging?: boolean;
   phoneOff?: boolean;
@@ -410,6 +444,15 @@ export const DEFAULT_RULES: RoomRules = {
     radioAudience: 'team',
     radioClearRangeM: 45,
     radioMaxRangeM: 240,
+    redLightGreenLightEnabled: false,
+    rlglGreenSec: 14,
+    rlglRedSec: 7,
+    rlglEliminate: true,
+    supplyDropsEnabled: false,
+    dropIntervalSec: 45,
+    dropMaxActive: 2,
+    dropPickupRadiusM: 22,
+    dropRewardKind: 'tbd',
     testJoystickEnabled: false,
     testJoystickDefaultSpeed: 'run',
   },

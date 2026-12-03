@@ -29,6 +29,10 @@ export interface RecommendedSettings {
   panicPingIntervalSec: number;
   radioClearRangeM: number;
   radioMaxRangeM: number;
+  rlglGreenSec: number;
+  rlglRedSec: number;
+  dropIntervalSec: number;
+  dropPickupRadiusM: number;
 }
 
 export function getRecommendedSettings(rawPlayerCount: number): RecommendedSettings {
@@ -79,6 +83,10 @@ export function getRecommendedSettings(rawPlayerCount: number): RecommendedSetti
     panicPingIntervalSec: n <= 5 ? 10 : 15,
     radioClearRangeM: n <= 4 ? 35 : n <= 9 ? 45 : 60,
     radioMaxRangeM: n <= 4 ? 180 : n <= 9 ? 240 : 340,
+    rlglGreenSec: n <= 5 ? 12 : 16,
+    rlglRedSec: n <= 5 ? 6 : 8,
+    dropIntervalSec: n <= 5 ? 35 : 45,
+    dropPickupRadiusM: n <= 5 ? 20 : 25,
   };
 }
 
@@ -144,6 +152,10 @@ export function applyRecommendedToRules(
       panicPingIntervalSec: rec.panicPingIntervalSec,
       radioClearRangeM: rec.radioClearRangeM,
       radioMaxRangeM: rec.radioMaxRangeM,
+      rlglGreenSec: rec.rlglGreenSec,
+      rlglRedSec: rec.rlglRedSec,
+      dropIntervalSec: rec.dropIntervalSec,
+      dropPickupRadiusM: rec.dropPickupRadiusM,
     },
   };
 }

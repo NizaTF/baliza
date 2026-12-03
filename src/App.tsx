@@ -92,6 +92,7 @@ import {
 } from './lib/zones';
 import {
   DEFAULT_RULES,
+  DropRewardKind,
   LocationGuardStatus,
   MatchState,
   MatchWinReason,
@@ -102,6 +103,7 @@ import {
   PlayerRole,
   RoomRecord,
   RoomRules,
+  SupplyDropRecord,
 } from './types/game';
 
 type AppView = 'home' | 'host_rules' | 'lobby';
@@ -1060,6 +1062,11 @@ export default function App() {
         cleanUrl.searchParams.delete('sala');
         window.history.replaceState({}, '', cleanUrl.toString());
       }
+      if (result.joinedAsSpectator) {
+        setGlobalNotice(
+          'La partida ya estaba en curso: has entrado automáticamente en modo espectador.'
+        );
+      }
       setView('lobby');
     } catch (err) {
       setJoinError(
@@ -1300,6 +1307,9 @@ export default function App() {
             initialSeekers: seekerOrder,
             hideTimeSec,
             extractionBeacon,
+            supplyDrops: [],
+            dropsCollectedBy: {},
+            dropBonusChargesBy: {},
             winner: null,
             winReason: null,
             endedAt: null,
@@ -1351,7 +1361,7 @@ export default function App() {
 
   const handleMarkCaught = async (
     targetPlayerId: string,
-    byPlayerId: string | 'storm' | 'anticheat' | 'photo' | 'camp'
+    byPlayerId: string | 'storm' | 'anticheat' | 'photo' | 'camp' | 'red_light'
   ) => {
     if (!room) return;
     try {
@@ -1371,7 +1381,8 @@ export default function App() {
         byPlayerId !== 'storm' &&
         byPlayerId !== 'anticheat' &&
         byPlayerId !== 'photo' &&
-        byPlayerId !== 'camp';
+        byPlayerId !== 'camp' &&
+        byPlayerId !== 'red_light';
       const isInfectionCatch =
         Boolean(baseRules.modifiers?.infectionModeEnabled) && isHunterCatch;
 
@@ -1645,7 +1656,9 @@ export default function App() {
       if (!baseMatch?.active || baseMatch.winner) return false;
       if (!(baseRules.modifiers?.abilitiesEnabled ?? true)) return false;
 
-      const maxUses = Math.max(1, baseRules.modifiers?.abilitiesPerPlayer ?? 2);
+      const bonusUses = baseMatch.dropBonusChargesBy?.[actorId] ?? 0;
+      const maxUses =
+        Math.max(1, baseRules.modifiers?.abilitiesPerPlayer ?? 2) + bonusUses;
       const prevUses = baseMatch.abilityUses?.[actorId] ?? 0;
       if (prevUses >= maxUses) return false;
 
@@ -1684,6 +1697,113 @@ export default function App() {
           abilityUses: nextUses,
           activeDecoys,
           activeCloaks: nextCloaks,
+        },
+      });
+      setRoom(updated);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSpawnSupplyDrop = async (
+    lat: number,
+    lng: number,
+    radiusM: number,
+    rewardKind: DropRewardKind
+  ): Promise<boolean> => {
+    if (!room) return false;
+    try {
+      const latest = await fetchRoomState(room.id);
+      const baseRules = latest?.room.rules ?? room.rules;
+      const baseMatch = baseRules.matchState;
+      if (!baseMatch?.active || baseMatch.winner) return false;
+      if (!(baseRules.modifiers?.supplyDropsEnabled ?? false)) return false;
+
+      const existingDrops = baseMatch.supplyDrops || [];
+      const maxActive = Math.max(
+        1,
+        Math.min(6, baseRules.modifiers?.dropMaxActive ?? 2)
+      );
+      const activeCount = existingDrops.filter(
+        (d) => !d.collectedByPlayerId
+      ).length;
+      if (activeCount >= maxActive) return false;
+
+      const nowMs = Date.now() + clockOffsetMs;
+      const newDrop: SupplyDropRecord = {
+        id: `drop_${Math.round(nowMs)}_${Math.random().toString(36).slice(2, 6)}`,
+        lat,
+        lng,
+        radiusM,
+        spawnedAt: new Date(nowMs).toISOString(),
+        rewardKind,
+        collectedByPlayerId: null,
+        collectedAt: null,
+      };
+
+      const updated = await updateRoomRules(room.id, {
+        ...baseRules,
+        matchState: {
+          ...baseMatch,
+          supplyDrops: [...existingDrops, newDrop],
+        },
+      });
+      setRoom(updated);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCollectSupplyDrop = async (
+    dropId: string,
+    actorPlayerId?: string
+  ): Promise<boolean> => {
+    if (!room) return false;
+    const actorId = actorPlayerId || playerId;
+    try {
+      const latest = await fetchRoomState(room.id);
+      const baseRules = latest?.room.rules ?? room.rules;
+      const baseMatch = baseRules.matchState;
+      if (!baseMatch?.active || baseMatch.winner) return false;
+
+      const existingDrops = baseMatch.supplyDrops || [];
+      const targetIdx = existingDrops.findIndex(
+        (d) => d.id === dropId && !d.collectedByPlayerId
+      );
+      if (targetIdx === -1) return false;
+
+      const nowIso = new Date(Date.now() + clockOffsetMs).toISOString();
+      const targetDrop = existingDrops[targetIdx];
+      const nextDrops = existingDrops.map((d, idx) =>
+        idx === targetIdx
+          ? {
+              ...d,
+              collectedByPlayerId: actorId,
+              collectedAt: nowIso,
+            }
+          : d
+      );
+      const nextDropsCollectedBy = {
+        ...(baseMatch.dropsCollectedBy || {}),
+        [actorId]: (baseMatch.dropsCollectedBy?.[actorId] ?? 0) + 1,
+      };
+      const nextDropBonusChargesBy = {
+        ...(baseMatch.dropBonusChargesBy || {}),
+      };
+      if (targetDrop.rewardKind === 'ability_charge') {
+        nextDropBonusChargesBy[actorId] =
+          (nextDropBonusChargesBy[actorId] ?? 0) + 1;
+      }
+
+      const updated = await updateRoomRules(room.id, {
+        ...baseRules,
+        matchState: {
+          ...baseMatch,
+          supplyDrops: nextDrops,
+          dropsCollectedBy: nextDropsCollectedBy,
+          dropBonusChargesBy: nextDropBonusChargesBy,
         },
       });
       setRoom(updated);
@@ -1996,6 +2116,9 @@ export default function App() {
             .map((p) => p.id),
           hideTimeSec,
           extractionBeacon,
+          supplyDrops: [],
+          dropsCollectedBy: {},
+          dropBonusChargesBy: {},
           winner: null,
           winReason: null,
           endedAt: null,
@@ -2300,6 +2423,8 @@ export default function App() {
           onEliminatePhotoTimeouts={handleEliminatePhotoTimeouts}
           onDeclareWinner={handleDeclareWinner}
           onActivateAbility={handleActivateAbility}
+          onSpawnSupplyDrop={handleSpawnSupplyDrop}
+          onCollectSupplyDrop={handleCollectSupplyDrop}
           onEndMatch={handleEndMatch}
           onLeaveRoom={handleLeaveRoom}
           sandboxUnlocked={sandboxUnlocked}
@@ -2398,7 +2523,7 @@ export default function App() {
       </header>
 
       {/* Contenido principal */}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-3 sm:px-6 sm:py-7">
         {globalNotice && !showSettings && (
           <div
             role="status"

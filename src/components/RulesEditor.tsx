@@ -140,7 +140,10 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
   const [presetName, setPresetName] = useState('');
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
-  const [showPresetsList, setShowPresetsList] = useState(true);
+  const [showPresetsList, setShowPresetsList] = useState(false);
+  const [extrasSubTab, setExtrasSubTab] = useState<
+    'objectives' | 'tracking' | 'tactics'
+  >('objectives');
 
   useEffect(() => {
     if (!presetNotice) return;
@@ -179,6 +182,8 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
     if (m.hotColdEnabled) count++;
     if (m.panicEndgameEnabled) count++;
     if (m.radioModeEnabled) count++;
+    if (m.redLightGreenLightEnabled) count++;
+    if (m.supplyDropsEnabled) count++;
     if (sandboxUnlocked && (m.testJoystickEnabled ?? false)) count++;
     return count;
   }, [draft, sandboxUnlocked]);
@@ -760,13 +765,78 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
         )}
 
         {activeTab === 'modes' && (
-          <div className="space-y-6">
+          <div className="space-y-4">
+            {/* Sub-categorías para evitar listas largas en móvil */}
+            <div
+              role="tablist"
+              aria-label="Categorías de extras"
+              className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1"
+            >
+              {(
+                [
+                  {
+                    id: 'objectives' as const,
+                    label: 'Objetivos',
+                    count:
+                      (draft.timeVictoryEnabled ?? true ? 1 : 0) +
+                      (draft.beaconVictoryEnabled ?? true ? 1 : 0) +
+                      (draft.modifiers.contractHuntEnabled ? 1 : 0) +
+                      (draft.modifiers.supplyDropsEnabled ? 1 : 0),
+                  },
+                  {
+                    id: 'tracking' as const,
+                    label: 'Rastreo',
+                    count:
+                      (draft.modifiers.classicModeEnabled ? 1 : 0) +
+                      (draft.modifiers.fogEnabled ? 1 : 0) +
+                      (draft.modifiers.radarEnabled ? 1 : 0) +
+                      (draft.modifiers.trailEnabled ? 1 : 0) +
+                      (draft.modifiers.hotColdEnabled ? 1 : 0) +
+                      (draft.modifiers.radioModeEnabled ? 1 : 0),
+                  },
+                  {
+                    id: 'tactics' as const,
+                    label: 'Táctica',
+                    count:
+                      ((draft.modifiers.abilitiesEnabled ?? true) ? 1 : 0) +
+                      (draft.modifiers.hunterPhotoEnabled ? 1 : 0) +
+                      (draft.modifiers.stealthStillEnabled ? 1 : 0) +
+                      (draft.modifiers.antiCampEnabled ? 1 : 0) +
+                      (draft.modifiers.redLightGreenLightEnabled ? 1 : 0) +
+                      (draft.modifiers.panicEndgameEnabled ? 1 : 0) +
+                      (sandboxUnlocked && (draft.modifiers.testJoystickEnabled ?? false)
+                        ? 1
+                        : 0),
+                  },
+                ] as const
+              ).map((sub) => {
+                const active = extrasSubTab === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setExtrasSubTab(sub.id)}
+                    className={`min-h-[40px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {sub.label} ({sub.count})
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Grupo 1: Victoria y objetivos */}
-            <section className="space-y-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Victoria y objetivos
-              </h2>
-              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
+            {extrasSubTab === 'objectives' && (
+              <section className="space-y-1">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Victoria y objetivos
+                </h2>
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
                 <ExtraRuleRow
                   emoji="⏳"
                   title="Victoria por tiempo"
@@ -854,16 +924,123 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                       },
                     }))
                   }
-                />
-              </div>
-            </section>
+                  />
+
+                <ExtraRuleRow
+                  emoji="📦"
+                  title="Drops en lugares accesibles"
+                  description="Cajas aleatorias caen por calles transitables dentro de la zona segura."
+                  checked={Boolean(draft.modifiers.supplyDropsEnabled)}
+                  ariaLabel="Alternar modo drops"
+                  onToggle={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      modifiers: {
+                        ...prev.modifiers,
+                        supplyDropsEnabled: !prev.modifiers.supplyDropsEnabled,
+                      },
+                    }))
+                  }
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <UnboundedNumberField
+                      id="mod-drop-interval"
+                      label="Frecuencia de caída"
+                      value={draft.modifiers.dropIntervalSec ?? 45}
+                      unit="s"
+                      step={5}
+                      min={10}
+                      recommendedValue={rec.dropIntervalSec}
+                      onChange={(sec) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modifiers: {
+                            ...prev.modifiers,
+                            dropIntervalSec: sec,
+                          },
+                        }))
+                      }
+                    />
+                    <UnboundedNumberField
+                      id="mod-drop-radius"
+                      label="Radio de recogida"
+                      value={draft.modifiers.dropPickupRadiusM ?? 22}
+                      unit="m"
+                      step={2}
+                      min={8}
+                      recommendedValue={rec.dropPickupRadiusM}
+                      onChange={(m) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modifiers: {
+                            ...prev.modifiers,
+                            dropPickupRadiusM: m,
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Contenido del drop
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          {
+                            id: 'tbd' as const,
+                            label: '🎁 Por definir',
+                            hint: 'Caja misteriosa recogible (recompensa futura)',
+                          },
+                          {
+                            id: 'ability_charge' as const,
+                            label: '🪄 +1 Habilidad',
+                            hint: 'Suma 1 carga extra al recogerlo',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active =
+                          (draft.modifiers.dropRewardKind ?? 'tbd') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                modifiers: {
+                                  ...prev.modifiers,
+                                  dropRewardKind: opt.id,
+                                },
+                              }))
+                            }
+                            className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                              active
+                                ? 'border-violet-600 bg-violet-50 text-violet-950'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <p className="text-xs font-bold">{opt.label}</p>
+                            <p className="mt-0.5 text-[10px] text-slate-500">
+                              {opt.hint}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </ExtraRuleRow>
+                </div>
+              </section>
+            )}
 
             {/* Grupo 2: Rastreo, niebla y pistas */}
-            <section className="space-y-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Rastreo, visibilidad y pistas
-              </h2>
-              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
+            {extrasSubTab === 'tracking' && (
+              <section className="space-y-1">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Rastreo, visibilidad y pistas
+                </h2>
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
                 <ExtraRuleRow
                   emoji="🎮"
                   title="Juego clásico"
@@ -1249,15 +1426,17 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                     </div>
                   </div>
                 </ExtraRuleRow>
-              </div>
-            </section>
+                </div>
+              </section>
+            )}
 
             {/* Grupo 3: Táctica, habilidades y retos */}
-            <section className="space-y-1">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Táctica, habilidades y retos
-              </h2>
-              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
+            {extrasSubTab === 'tactics' && (
+              <section className="space-y-1">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Táctica, habilidades y retos
+                </h2>
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
                 <ExtraRuleRow
                   emoji="🪄"
                   title="Señuelos y habilidades"
@@ -1520,11 +1699,107 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                     }
                   />
                 </ExtraRuleRow>
-              </div>
-            </section>
+
+                <ExtraRuleRow
+                  emoji="🚦"
+                  title="Luz Verde, Luz Roja"
+                  description="Los fugitivos deben quedarse inmóviles durante Luz Roja; los buscadores siguen cazando."
+                  checked={Boolean(draft.modifiers.redLightGreenLightEnabled)}
+                  ariaLabel="Alternar luz verde luz roja"
+                  onToggle={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      modifiers: {
+                        ...prev.modifiers,
+                        redLightGreenLightEnabled:
+                          !prev.modifiers.redLightGreenLightEnabled,
+                      },
+                    }))
+                  }
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <UnboundedNumberField
+                      id="mod-rlgl-green"
+                      label="Duración media Luz Verde"
+                      value={draft.modifiers.rlglGreenSec ?? 14}
+                      unit="s"
+                      step={2}
+                      min={5}
+                      recommendedValue={rec.rlglGreenSec}
+                      onChange={(sec) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modifiers: {
+                            ...prev.modifiers,
+                            rlglGreenSec: sec,
+                          },
+                        }))
+                      }
+                    />
+                    <UnboundedNumberField
+                      id="mod-rlgl-red"
+                      label="Duración media Luz Roja"
+                      value={draft.modifiers.rlglRedSec ?? 7}
+                      unit="s"
+                      step={1}
+                      min={3}
+                      recommendedValue={rec.rlglRedSec}
+                      onChange={(sec) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modifiers: {
+                            ...prev.modifiers,
+                            rlglRedSec: sec,
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">
+                        Eliminar al instante si se mueve en Luz Roja
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Si lo apagas, solo delatará su posición en el mapa mientras siga moviéndose.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draft.modifiers.rlglEliminate ?? true}
+                      aria-label="Alternar eliminación en luz roja"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          modifiers: {
+                            ...prev.modifiers,
+                            rlglEliminate: !(prev.modifiers.rlglEliminate ?? true),
+                          },
+                        }))
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+                        (draft.modifiers.rlglEliminate ?? true)
+                          ? 'bg-rose-600'
+                          : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                          (draft.modifiers.rlglEliminate ?? true)
+                            ? 'translate-x-5'
+                            : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </ExtraRuleRow>
+                </div>
+              </section>
+            )}
 
             {/* Grupo 4: Pruebas (solo modo debug) */}
-            {sandboxUnlocked && (
+            {extrasSubTab === 'tactics' && sandboxUnlocked && (
               <section className="space-y-1">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Pruebas
@@ -1596,8 +1871,8 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
         )}
       </div>
 
-      {/* Pie simple */}
-      <div className="flex flex-col-reverse gap-3 border-t border-slate-100 bg-slate-50/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      {/* Pie fijo compacto */}
+      <div className="sticky bottom-0 z-20 flex flex-col-reverse gap-2.5 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:px-6">
         {onCloseRoom ? (
           <button
             type="button"
@@ -1611,13 +1886,13 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
           <div />
         )}
 
-        <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-2 sm:flex-row">
           {onCancel && (
             <button
               type="button"
               onClick={onCancel}
               disabled={isSaving}
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               Volver
             </button>
@@ -1628,10 +1903,10 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
               onClick={() =>
                 setActiveTab(activeTab === 'general' ? 'zones' : 'modes')
               }
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <span>
-                {activeTab === 'general' ? 'Siguiente: Mapa' : 'Siguiente: Extras'}
+                {activeTab === 'general' ? 'Mapa' : 'Extras'}
               </span>
               <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1639,7 +1914,7 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
           <button
             type="submit"
             disabled={isSaving}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+            className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
           >
             <Save className="h-4 w-4" aria-hidden="true" />
             <span>{isSaving ? 'Guardando...' : submitLabel}</span>

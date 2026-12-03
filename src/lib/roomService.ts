@@ -209,7 +209,12 @@ export async function joinRoom(
   rawCode: string,
   profile: PlayerProfile,
   explicitPlayerId?: string
-): Promise<{ room: RoomRecord; player: PlayerRecord; players: PlayerRecord[] }> {
+): Promise<{
+  room: RoomRecord;
+  player: PlayerRecord;
+  players: PlayerRecord[];
+  joinedAsSpectator: boolean;
+}> {
   const code = rawCode.trim().toUpperCase();
   const playerId = explicitPlayerId || getPlayerId();
   const cleanName = profile.name.trim().slice(0, 12);
@@ -253,10 +258,10 @@ export async function joinRoom(
 
     const currentList = (existingPlayers as PlayerRecord[]) || [];
     const alreadyInRoom = currentList.some((p) => p.id === playerId);
+    const isActiveMatchLateJoin = Boolean(
+      room.rules?.matchState?.active && !alreadyInRoom
+    );
 
-    if (room.rules?.matchState?.active && !alreadyInRoom) {
-      throw new Error('La partida ya ha comenzado.');
-    }
     if (room.rules?.roomLocked && !alreadyInRoom && !isHost) {
       throw new Error('El anfitrión ha cerrado la entrada a nuevos jugadores.');
     }
@@ -285,6 +290,37 @@ export async function joinRoom(
       throw new Error('No se pudo entrar a la sala. Inténtalo de nuevo.');
     }
 
+    let effectiveRoom = room;
+    if (isActiveMatchLateJoin && room.rules?.matchState) {
+      const patchedRules: RoomRules = {
+        ...room.rules,
+        matchState: {
+          ...room.rules.matchState,
+          roles: {
+            ...(room.rules.matchState.roles || {}),
+            [playerId]: 'hider',
+          },
+          caught: {
+            ...(room.rules.matchState.caught || {}),
+            [playerId]: {
+              at: now,
+              byPlayerId: 'late_join',
+            },
+          },
+        },
+      };
+      const { data: updatedRoomData } = await supabase
+        .from('rooms')
+        .update({ rules: patchedRules })
+        .eq('id', room.id)
+        .select('*')
+        .single();
+      effectiveRoom = (updatedRoomData as RoomRecord) || {
+        ...room,
+        rules: patchedRules,
+      };
+    }
+
     const { data: playersList } = await supabase
       .from('players')
       .select('*')
@@ -292,9 +328,13 @@ export async function joinRoom(
       .order('joined_at', { ascending: true });
 
     return {
-      room,
+      room: effectiveRoom,
       player: playerData as PlayerRecord,
       players: (playersList as PlayerRecord[]) || [playerData as PlayerRecord],
+      joinedAsSpectator: Boolean(
+        effectiveRoom.rules?.matchState?.active &&
+          effectiveRoom.rules.matchState.caught?.[playerId]?.byPlayerId === 'late_join'
+      ),
     };
   }
 
@@ -310,10 +350,10 @@ export async function joinRoom(
 
   const roomPlayers = store.players[room.id] || [];
   const existingIdx = roomPlayers.findIndex((p) => p.id === playerId);
+  const isActiveMatchLateJoin = Boolean(
+    room.rules?.matchState?.active && existingIdx < 0
+  );
 
-  if (room.rules?.matchState?.active && existingIdx < 0) {
-    throw new Error('La partida ya ha comenzado.');
-  }
   if (room.rules?.roomLocked && existingIdx < 0 && room.host_id !== playerId) {
     throw new Error('El anfitrión ha cerrado la entrada a nuevos jugadores.');
   }
@@ -321,6 +361,7 @@ export async function joinRoom(
     throw new Error('La sala está llena (máximo 30 jugadores).');
   }
 
+  const nowIso = new Date().toISOString();
   const player: PlayerRecord = {
     id: playerId,
     room_id: room.id,
@@ -328,14 +369,34 @@ export async function joinRoom(
     emoji: cleanEmoji,
     color: cleanColor,
     is_host: room.host_id === playerId,
-    joined_at:
-      existingIdx >= 0 ? roomPlayers[existingIdx].joined_at : new Date().toISOString(),
+    joined_at: existingIdx >= 0 ? roomPlayers[existingIdx].joined_at : nowIso,
   };
 
   if (existingIdx >= 0) {
     roomPlayers[existingIdx] = player;
   } else {
     roomPlayers.push(player);
+  }
+
+  if (isActiveMatchLateJoin && room.rules?.matchState) {
+    room.rules = {
+      ...room.rules,
+      matchState: {
+        ...room.rules.matchState,
+        roles: {
+          ...(room.rules.matchState.roles || {}),
+          [playerId]: 'hider',
+        },
+        caught: {
+          ...(room.rules.matchState.caught || {}),
+          [playerId]: {
+            at: nowIso,
+            byPlayerId: 'late_join',
+          },
+        },
+      },
+    };
+    store.rooms[room.id] = room;
   }
 
   store.players[room.id] = roomPlayers;
@@ -346,6 +407,10 @@ export async function joinRoom(
     room,
     player,
     players: [...roomPlayers],
+    joinedAsSpectator: Boolean(
+      room.rules?.matchState?.active &&
+        room.rules.matchState.caught?.[playerId]?.byPlayerId === 'late_join'
+    ),
   };
 }
 

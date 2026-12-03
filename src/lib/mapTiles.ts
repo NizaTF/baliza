@@ -1,91 +1,27 @@
 import L from 'leaflet';
+import {
+  getPreferredMapTileProvider,
+  getPreferredMapTileProviderIdx,
+  MAP_TILE_PROVIDERS,
+  MapTileProvider,
+  resetPreferredMapTileProvider,
+  setPreferredMapTileProviderIdx,
+  stepTileFailoverOnError,
+  stepTileFailoverOnStall,
+  TileFailoverState,
+} from './mapTileProviders';
 
-export interface MapTileProvider {
-  id: string;
-  url: string;
-  attribution: string;
-  subdomains: string[];
-  maxNativeZoom: number;
-}
-
-export const MAP_TILE_PROVIDERS: readonly MapTileProvider[] = [
-  {
-    id: 'carto_voyager',
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    subdomains: ['a', 'b', 'c', 'd'],
-    maxNativeZoom: 19,
-  },
-  {
-    id: 'osm_standard',
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap',
-    subdomains: ['a', 'b', 'c'],
-    maxNativeZoom: 19,
-  },
-  {
-    id: 'carto_light',
-    url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    subdomains: ['a', 'b', 'c', 'd'],
-    maxNativeZoom: 19,
-  },
-  {
-    id: 'esri_street',
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri &copy; OpenStreetMap',
-    subdomains: [],
-    maxNativeZoom: 18,
-  },
-];
-
-let preferredProviderIdx = 0;
-
-export function getPreferredMapTileProvider(): MapTileProvider {
-  return MAP_TILE_PROVIDERS[preferredProviderIdx] ?? MAP_TILE_PROVIDERS[0];
-}
-
-export function resetPreferredMapTileProvider(): void {
-  preferredProviderIdx = 0;
-}
-
-export interface TileFailoverState {
-  providerIdx: number;
-  consecutiveErrors: number;
-  lastSwitchAtMs: number;
-}
-
-export function stepTileFailoverOnError(
-  state: TileFailoverState,
-  nowMs: number,
-  providerCount = MAP_TILE_PROVIDERS.length
-): { nextState: TileFailoverState; switched: boolean } {
-  const nextErrors = state.consecutiveErrors + 1;
-  if (
-    nextErrors >= 3 &&
-    providerCount > 1 &&
-    nowMs - state.lastSwitchAtMs >= 1000
-  ) {
-    return {
-      switched: true,
-      nextState: {
-        providerIdx: (state.providerIdx + 1) % providerCount,
-        consecutiveErrors: 0,
-        lastSwitchAtMs: nowMs,
-      },
-    };
-  }
-  return {
-    switched: false,
-    nextState: {
-      ...state,
-      consecutiveErrors: nextErrors,
-    },
-  };
-}
+export {
+  getPreferredMapTileProvider,
+  MAP_TILE_PROVIDERS,
+  resetPreferredMapTileProvider,
+  stepTileFailoverOnError,
+  stepTileFailoverOnStall,
+};
+export type { MapTileProvider, TileFailoverState };
 
 export interface ResilientTileLayerController {
-  forceRefresh: () => void;
+  forceRefresh: (hard?: boolean) => void;
   setStyle: () => void;
   getProviderId: () => string;
   cleanup: () => void;
@@ -93,31 +29,73 @@ export interface ResilientTileLayerController {
 
 /**
  * Adjunta una capa de tiles a Leaflet con respaldo automático entre proveedores,
- * tolerancia a fallos de red/iframe (`referrerPolicy: 'no-referrer'`), precarga de bordes
- * (`keepBuffer: 4`) y recuperación automática al recuperar pestaña o conexión.
+ * detección de bloqueos silenciosos (watchdog sin `tileerror`), preservación de tiles ya cargados
+ * al redimensionar o rotar y recuperación ante errores tras cualquier zoom o desplazamiento.
  */
 export function attachResilientTileLayer(
   map: L.Map
 ): ResilientTileLayerController {
   let disposed = false;
   let state: TileFailoverState = {
-    providerIdx: preferredProviderIdx,
+    providerIdx: getPreferredMapTileProviderIdx(),
     consecutiveErrors: 0,
     lastSwitchAtMs: 0,
   };
-  let lastTileSuccessMs = 0;
+  let loadedInLayer = 0;
+  let mountedAtMs = Date.now();
   let currentLayer: L.TileLayer | null = null;
   let retryTimerId: number | null = null;
+  let stallTimerId: number | null = null;
+  let wakeTimerId: number | null = null;
+
+  const clearTimers = () => {
+    if (retryTimerId !== null) {
+      window.clearTimeout(retryTimerId);
+      retryTimerId = null;
+    }
+    if (stallTimerId !== null) {
+      window.clearTimeout(stallTimerId);
+      stallTimerId = null;
+    }
+    if (wakeTimerId !== null) {
+      window.clearTimeout(wakeTimerId);
+      wakeTimerId = null;
+    }
+  };
+
+  const hasBrokenTiles = (): boolean => {
+    try {
+      const container = map.getContainer();
+      if (!container) return false;
+      const imgs = Array.from(
+        container.querySelectorAll<HTMLImageElement>('img.leaflet-tile')
+      );
+      if (imgs.length === 0) {
+        return Date.now() - mountedAtMs > 2400;
+      }
+      const brokenImgs = imgs.filter(
+        (img) => img.complete && img.naturalWidth === 0
+      );
+      const loadedImgs = imgs.filter(
+        (img) => img.complete && img.naturalWidth > 0
+      );
+      if (brokenImgs.length > 0 && brokenImgs.length >= Math.max(1, loadedImgs.length)) {
+        return true;
+      }
+      return loadedImgs.length === 0 && Date.now() - mountedAtMs > 2400;
+    } catch {
+      return false;
+    }
+  };
 
   const buildLayer = (provider: MapTileProvider): L.TileLayer => {
-    const options: L.TileLayerOptions & { referrerPolicy?: string } = {
+    const options: L.TileLayerOptions = {
       attribution: provider.attribution,
       maxZoom: 20,
       maxNativeZoom: provider.maxNativeZoom,
       keepBuffer: 4,
       updateWhenIdle: false,
       updateWhenZooming: false,
-      referrerPolicy: 'no-referrer',
     };
     if (provider.subdomains.length > 0) {
       options.subdomains = provider.subdomains;
@@ -125,20 +103,65 @@ export function attachResilientTileLayer(
     return L.tileLayer(provider.url, options);
   };
 
+  const scheduleStallWatchdog = (expectedLayer: L.TileLayer) => {
+    if (stallTimerId !== null) {
+      window.clearTimeout(stallTimerId);
+    }
+    stallTimerId = window.setTimeout(() => {
+      stallTimerId = null;
+      if (disposed || currentLayer !== expectedLayer) return;
+      if (loadedInLayer > 0) return;
+      const size = map.getSize();
+      if (size.x <= 0 || size.y <= 0) {
+        map.invalidateSize({ animate: false, pan: false });
+        scheduleStallWatchdog(expectedLayer);
+        return;
+      }
+      const { nextState, switched } = stepTileFailoverOnStall(
+        state,
+        Date.now()
+      );
+      if (switched) {
+        state = nextState;
+        setPreferredMapTileProviderIdx(state.providerIdx);
+        mountProvider(state.providerIdx);
+      }
+    }, 3400);
+  };
+
   const mountProvider = (idx: number) => {
     if (disposed) return;
+    if (retryTimerId !== null) {
+      window.clearTimeout(retryTimerId);
+      retryTimerId = null;
+    }
+    if (stallTimerId !== null) {
+      window.clearTimeout(stallTimerId);
+      stallTimerId = null;
+    }
     if (currentLayer) {
       currentLayer.off();
-      map.removeLayer(currentLayer);
+      try {
+        map.removeLayer(currentLayer);
+      } catch {
+        // Ignorar si ya fue removida
+      }
       currentLayer = null;
     }
+    loadedInLayer = 0;
+    mountedAtMs = Date.now();
+
     const provider = MAP_TILE_PROVIDERS[idx] ?? MAP_TILE_PROVIDERS[0];
     const layer = buildLayer(provider);
 
     layer.on('tileload', () => {
       if (disposed || currentLayer !== layer) return;
+      loadedInLayer++;
       state = { ...state, consecutiveErrors: 0 };
-      lastTileSuccessMs = Date.now();
+      if (stallTimerId !== null) {
+        window.clearTimeout(stallTimerId);
+        stallTimerId = null;
+      }
     });
 
     layer.on('tileerror', () => {
@@ -147,35 +170,67 @@ export function attachResilientTileLayer(
       const { nextState, switched } = stepTileFailoverOnError(state, now);
       state = nextState;
       if (switched) {
-        preferredProviderIdx = state.providerIdx;
+        setPreferredMapTileProviderIdx(state.providerIdx);
         mountProvider(state.providerIdx);
-      } else if (retryTimerId === null && lastTileSuccessMs === 0) {
+      } else if (retryTimerId === null) {
         retryTimerId = window.setTimeout(() => {
           retryTimerId = null;
-          if (disposed || !currentLayer) return;
-          if (lastTileSuccessMs === 0 && state.consecutiveErrors > 0) {
-            map.invalidateSize({ animate: false, pan: false });
-            currentLayer.redraw();
+          if (disposed || currentLayer !== layer) return;
+          if (state.consecutiveErrors > 0 && hasBrokenTiles()) {
+            const stallRes = stepTileFailoverOnStall(state, Date.now());
+            if (stallRes.switched) {
+              state = stallRes.nextState;
+              setPreferredMapTileProviderIdx(state.providerIdx);
+              mountProvider(state.providerIdx);
+            } else {
+              map.invalidateSize({ animate: false, pan: false });
+              layer.redraw();
+            }
           }
-        }, 2400);
+        }, 2000);
       }
     });
 
     layer.addTo(map);
-    // Asegurar que la capa de mapa quede siempre por debajo de overlays vectoriales
     layer.bringToBack();
     currentLayer = layer;
+    scheduleStallWatchdog(layer);
   };
 
   mountProvider(state.providerIdx);
 
-  const forceRefresh = () => {
+  const forceRefresh = (hard = false) => {
     if (disposed) return;
     map.invalidateSize({ animate: false, pan: false });
-    if (currentLayer) {
-      currentLayer.redraw();
-    } else {
+    if (!currentLayer || !map.hasLayer(currentLayer)) {
       mountProvider(state.providerIdx);
+      return;
+    }
+    const elapsedSinceMount = Date.now() - mountedAtMs;
+    const needsRepair =
+      hard ||
+      state.consecutiveErrors > 0 ||
+      (loadedInLayer === 0 && elapsedSinceMount > 2400) ||
+      hasBrokenTiles();
+
+    if (needsRepair) {
+      if (state.consecutiveErrors >= 2 || (loadedInLayer === 0 && elapsedSinceMount > 3200)) {
+        const res = stepTileFailoverOnStall(state, Date.now());
+        if (res.switched) {
+          state = res.nextState;
+          setPreferredMapTileProviderIdx(state.providerIdx);
+          mountProvider(state.providerIdx);
+          return;
+        }
+      }
+      currentLayer.redraw();
+    }
+  };
+
+  const handleViewportSettled = () => {
+    if (disposed || !currentLayer) return;
+    if (state.consecutiveErrors > 0 || (loadedInLayer === 0 && Date.now() - mountedAtMs > 2600)) {
+      scheduleStallWatchdog(currentLayer);
     }
   };
 
@@ -184,16 +239,29 @@ export function attachResilientTileLayer(
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return;
     }
-    window.setTimeout(() => {
+    if (wakeTimerId !== null) {
+      window.clearTimeout(wakeTimerId);
+    }
+    wakeTimerId = window.setTimeout(() => {
+      wakeTimerId = null;
       if (disposed) return;
       map.invalidateSize({ animate: false, pan: false });
-      if (state.consecutiveErrors > 0 || lastTileSuccessMs === 0) {
+      if (!currentLayer || !map.hasLayer(currentLayer)) {
         mountProvider(state.providerIdx);
-      } else {
-        currentLayer?.redraw();
+        return;
       }
-    }, 120);
+      const elapsedSinceMount = Date.now() - mountedAtMs;
+      if (
+        state.consecutiveErrors > 0 ||
+        (loadedInLayer === 0 && elapsedSinceMount > 2400) ||
+        hasBrokenTiles()
+      ) {
+        mountProvider(state.providerIdx);
+      }
+    }, 140);
   };
+
+  map.on('moveend zoomend', handleViewportSettled);
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleWake);
@@ -205,16 +273,14 @@ export function attachResilientTileLayer(
   return {
     forceRefresh,
     setStyle: () => {
-      forceRefresh();
+      forceRefresh(false);
     },
     getProviderId: () =>
       (MAP_TILE_PROVIDERS[state.providerIdx] ?? MAP_TILE_PROVIDERS[0]).id,
     cleanup: () => {
       disposed = true;
-      if (retryTimerId !== null) {
-        window.clearTimeout(retryTimerId);
-        retryTimerId = null;
-      }
+      clearTimers();
+      map.off('moveend zoomend', handleViewportSettled);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleWake);
       }

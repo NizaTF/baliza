@@ -9,10 +9,10 @@ import {
   sanitizePlatinumNameCustomization,
 } from './cosmetics';
 import { safeLocalGet, safeLocalSet } from './safeStorage';
-import { getPreferredMapTileProvider } from './mapTiles';
+import { getPreferredMapTileProvider } from './mapTileProviders';
 import { isSecretSandboxUnlocked } from './soloSandbox';
 
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.8.0';
 export const APP_AUTHOR = 'NizaTF';
 export const BUY_ME_A_COFFEE_URL = 'https://buymeacoffee.com/nizatf';
 

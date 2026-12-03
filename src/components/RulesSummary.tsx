@@ -41,6 +41,8 @@ export const RulesSummary: React.FC<RulesSummaryProps> = ({
       );
     }
     if (m?.hotColdEnabled) labels.push('🌡️ Frío/Caliente');
+    if (m?.redLightGreenLightEnabled) labels.push('🚦 Luz Verde/Roja');
+    if (m?.supplyDropsEnabled) labels.push('📦 Drops');
     if (m?.radioModeEnabled) {
       labels.push(
         (m.radioAudience ?? 'team') === 'all'

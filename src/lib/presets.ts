@@ -266,6 +266,57 @@ export const BUILT_IN_PRESETS: RulePreset[] = [
       },
     },
   },
+  {
+    id: 'builtin_red_light',
+    name: '🚦 Luz Verde, Luz Roja',
+    description:
+      'Los fugitivos pueden moverse en Luz Verde pero deben congelarse al instante en Luz Roja.',
+    builtIn: true,
+    rules: {
+      ...structuredClone(DEFAULT_RULES),
+      roundDuration: 9,
+      hideTimeSec: 20,
+      stormGraceSec: 20,
+      modifiers: {
+        ...structuredClone(DEFAULT_RULES.modifiers),
+        redLightGreenLightEnabled: true,
+        rlglGreenSec: 13,
+        rlglRedSec: 6,
+        rlglEliminate: true,
+        radarEnabled: true,
+        radarIntervalSec: 25,
+        radarRangeM: 280,
+        abilitiesEnabled: true,
+        abilitiesPerPlayer: 2,
+      },
+    },
+  },
+  {
+    id: 'builtin_supply_drops',
+    name: '📦 Suministros Urbanos',
+    description:
+      'Cajas misteriosas caen en calles accesibles aleatorias dentro de la zona segura.',
+    builtIn: true,
+    rules: {
+      ...structuredClone(DEFAULT_RULES),
+      roundDuration: 11,
+      hideTimeSec: 25,
+      stormGraceSec: 25,
+      hidersCanSeeHiders: true,
+      modifiers: {
+        ...structuredClone(DEFAULT_RULES.modifiers),
+        supplyDropsEnabled: true,
+        dropIntervalSec: 40,
+        dropMaxActive: 2,
+        dropPickupRadiusM: 22,
+        dropRewardKind: 'tbd',
+        hotColdEnabled: true,
+        hotColdNearM: 35,
+        abilitiesEnabled: true,
+        abilitiesPerPlayer: 2,
+      },
+    },
+  },
 ];
 
 export function loadCustomPresets(): RulePreset[] {

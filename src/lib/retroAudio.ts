@@ -1561,128 +1561,77 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
   };
 
   if (didIWin) {
-    // Nueva sintonía de VICTORIA: himno arcade/anime electro-pop en La Mayor a 158 BPM (A - E - F#m - D -> E)
-    const stepSec = 60 / 158 / 4; // ~0.0949s
+    // Sintonía GPS-Tracker Synthwave de VICTORIA (168 BPM): radar lock, arpegios cibernéticos y bajo pulsante
+    const stepSec = 60 / 168 / 4; // ~0.0893s
 
-    // Bajo saltarín octavado (A2/A3 -> E2/E3 -> F#2/F#3 -> D2/D3-E2/E3)
     const bassFreqs: number[] = [
-      // Compás 1 (A -> E)
-      110.0, 220.0, 110.0, 220.0, 110.0, 220.0, 138.59, 220.0,
-      82.41, 164.81, 82.41, 164.81, 82.41, 164.81, 98.0, 164.81,
-      // Compás 2 (F#m -> D -> E)
-      92.5, 185.0, 92.5, 185.0, 92.5, 185.0, 110.0, 185.0,
-      73.42, 146.83, 73.42, 146.83, 82.41, 164.81, 98.0, 196.0,
-      // Compás 3 (A -> E)
-      110.0, 220.0, 110.0, 220.0, 110.0, 220.0, 138.59, 220.0,
-      82.41, 164.81, 82.41, 164.81, 103.83, 207.65, 82.41, 164.81,
-      // Compás 4 (D -> E -> A triunfo)
-      73.42, 146.83, 73.42, 146.83, 82.41, 164.81, 103.83, 207.65,
-      110.0, 220.0, 110.0, 220.0, 138.59, 164.81, 196.0, 220.0,
+      130.81, 130.81, 196.0, 130.81, 110.0, 110.0, 164.81, 110.0,
+      123.47, 123.47, 185.0, 123.47, 146.83, 146.83, 220.0, 146.83,
+      130.81, 130.81, 196.0, 130.81, 98.0, 98.0, 146.83, 98.0,
+      110.0, 110.0, 164.81, 110.0, 130.81, 164.81, 196.0, 220.0,
     ];
 
-    // Nueva melodía protagonista en La Mayor (gancho brillante estilo "¡Bala de la Verdad!")
-    const leadPattern: Array<[number, number] | null> = new Array(64).fill(null);
-    const putLead = (step: number, freq: number, lenSteps: number) => {
-      leadPattern[step] = [freq, lenSteps];
+    const leadPattern: Array<[number, number] | null> = new Array(32).fill(null);
+    leadPattern[0] = [523.25, 1.8];  // C5
+    leadPattern[2] = [659.25, 1.6];  // E5
+    leadPattern[4] = [783.99, 2.2];  // G5
+    leadPattern[7] = [880.0, 1.6];   // A5
+    leadPattern[9] = [987.77, 1.8];  // B5
+    leadPattern[11] = [1046.5, 2.2]; // C6
+    leadPattern[14] = [1174.66, 1.8];// D6
+
+    leadPattern[16] = [1046.5, 2.0]; // C6
+    leadPattern[19] = [880.0, 1.8];   // A5
+    leadPattern[21] = [783.99, 1.8];  // G5
+    leadPattern[23] = [659.25, 1.8];  // E5
+    leadPattern[25] = [783.99, 2.0];  // G5
+    leadPattern[28] = [880.0, 1.8];   // A5
+    leadPattern[30] = [1046.5, 3.0]; // C6
+
+    const chords: Record<number, number[]> = {
+      0: [261.63, 329.63, 392.0],  // C
+      8: [220.0, 261.63, 329.63],  // Am
+      16: [246.94, 293.66, 369.99],// Bm
+      24: [220.0, 261.63, 392.0],  // Am/G
     };
-
-    // Frase 1: E6 - C#6 - A5 - B5 - C#6 - E6 - G#5 - B5
-    putLead(0, 1318.51, 1.7);  // E6
-    putLead(2, 1108.73, 1.7);  // C#6
-    putLead(4, 880.0, 2.2);    // A5
-    putLead(7, 987.77, 1.4);   // B5
-    putLead(9, 1108.73, 1.8);  // C#6
-    putLead(11, 1318.51, 2.4); // E6
-    putLead(14, 1244.51, 1.6); // D#6 paso brillante
-
-    // Frase 2: F#6 - E6 - C#6 - A5 - D6 - E6 - B5
-    putLead(16, 1479.98, 2.2); // F#6
-    putLead(19, 1318.51, 1.6); // E6
-    putLead(21, 1108.73, 1.8); // C#6
-    putLead(23, 880.0, 1.6);   // A5
-    putLead(25, 1174.66, 2.0); // D6
-    putLead(28, 1318.51, 1.8); // E6
-    putLead(30, 987.77, 1.8);  // B5
-
-    // Frase 3 (subida eufórica): A5 - C#6 - E6 - A6!! - G#6 - E6
-    putLead(32, 880.0, 1.5);   // A5
-    putLead(34, 1108.73, 1.5); // C#6
-    putLead(36, 1318.51, 2.2); // E6
-    putLead(39, 1760.0, 3.4);  // A6!
-    putLead(43, 1661.22, 1.8); // G#6
-    putLead(45, 1318.51, 2.4); // E6
-
-    // Frase 4 (remate triunfal): F#6 - E6 - D6 - E6 - A6!!
-    putLead(48, 1479.98, 1.8); // F#6
-    putLead(50, 1318.51, 1.6); // E6
-    putLead(52, 1174.66, 1.8); // D6
-    putLead(54, 1318.51, 1.8); // E6
-    putLead(56, 1760.0, 5.4);  // A6 cierre único
-
-    const chordStabs: Record<number, number[]> = {
-      0: [440.0, 554.37, 659.25],    // A
-      8: [329.63, 415.3, 493.88],    // E
-      16: [369.99, 440.0, 554.37],   // F#m
-      24: [293.66, 369.99, 440.0],   // D
-      28: [329.63, 415.3, 493.88],   // E
-      32: [440.0, 554.37, 659.25],   // A
-      40: [329.63, 415.3, 493.88],   // E
-      48: [293.66, 369.99, 440.0],   // D
-      52: [329.63, 415.3, 493.88],   // E
-      56: [440.0, 554.37, 659.25],   // A
-    };
-
-    const arpScale = [880.0, 1108.73, 1318.51, 1661.22, 1760.0, 1318.51, 1108.73, 1479.98];
 
     let stepIndex = 0;
     let nextTime = ctx.currentTime + 0.03;
     let finishScheduled = false;
-    const maxLoops = 1;
-    const maxSteps = 64 * maxLoops;
+    const maxLoops = 2;
+    const maxSteps = 32 * maxLoops;
 
     const scheduleStep = (time: number, idx: number) => {
-      const s = idx % 64;
-      const isFinalBar = idx >= maxSteps - 2;
-
-      if (isFinalBar) {
-        return;
-      }
-
+      const s = idx % 32;
       if (s % 4 === 0) {
-        playPunchyKick(ctx, master, time, 0.54);
+        playPunchyKick(ctx, master, time, 0.55);
       }
-      if (s % 8 === 4 && s < 60) {
+      if (s % 8 === 4) {
         playSnareClap(time, 0.3);
       }
-      playSoftHat(ctx, master, time, s % 2 === 0 ? 0.11 : 0.065, s % 4 === 2 ? 0.065 : 0.025);
+      playSoftHat(ctx, master, time, s % 2 === 0 ? 0.1 : 0.05, 0.03);
 
-      playSynthTone(bassFreqs[s], time, stepSec * 0.88, 'sawtooth', 0.26, 1020);
+      playSynthTone(bassFreqs[s], time, stepSec * 0.9, 'sawtooth', 0.28, 1100);
 
-      const stab = chordStabs[s];
-      if (stab) {
-        stab.forEach((f) => {
-          playSynthTone(f, time, stepSec * 2.4, 'triangle', 0.12, 2800);
+      const ch = chords[s];
+      if (ch) {
+        ch.forEach((f) => {
+          playSynthTone(f, time, stepSec * 2.2, 'triangle', 0.13, 2600);
         });
-      }
-
-      if (s % 2 === 1) {
-        const arpF = arpScale[(s >> 1) % arpScale.length];
-        playSynthTone(arpF, time, stepSec * 0.85, 'sine', 0.095, 4400);
       }
 
       const hit = leadPattern[s];
       if (hit) {
         const [f, len] = hit;
         const dur = stepSec * len;
-        playSynthTone(f, time, dur, 'triangle', 0.28, 4600, -6);
-        playSynthTone(f, time, dur, 'sawtooth', 0.18, 3800, 6);
-        playSynthTone(f / 2, time, dur, 'sine', 0.14, 1600);
+        playSynthTone(f, time, dur, 'square', 0.18, 4200, -4);
+        playSynthTone(f, time, dur, 'triangle', 0.26, 3600, 4);
       }
     };
 
     const pump = () => {
       if (stopped || finishScheduled) return;
-      const targetVol = 0.58 * getAudioScale('music');
+      const targetVol = 0.6 * getAudioScale('music');
       master.gain.setValueAtTime(Math.max(0.0001, targetVol), ctx.currentTime);
       while (stepIndex < maxSteps && nextTime < ctx.currentTime + 0.14) {
         scheduleStep(nextTime, stepIndex);
@@ -1691,7 +1640,7 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
       }
       if (stepIndex >= maxSteps) {
         finishScheduled = true;
-        const fadeStart = Math.max(ctx.currentTime + 0.04, nextTime + 0.1);
+        const fadeStart = Math.max(ctx.currentTime + 0.04, nextTime + 0.08);
         const fadeEnd = fadeStart + 0.55;
         master.gain.cancelScheduledValues(ctx.currentTime);
         master.gain.setValueAtTime(Math.max(0.0001, targetVol), fadeStart);
@@ -1706,43 +1655,61 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
     };
     pump();
   } else {
-    // Nueva sintonía de DERROTA: groove rítmico estilo juicio en Re menor / frigio a 136 BPM (Dm - Bb - Gm - A7)
-    const stepSec = 60 / 136 / 4; // ~0.1103s
+    // Sintonía cinemática Darksynth Thriller de DERROTA en Re menor a 126 BPM
+    const stepSec = 60 / 126 / 4; // ~0.1190s
 
+    // Sub-bass sweep inicial de emboscada / fallo crítico
+    try {
+      const subOsc = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(145, ctx.currentTime);
+      subOsc.frequency.exponentialRampToValueAtTime(32, ctx.currentTime + 0.85);
+      subGain.gain.setValueAtTime(0.42 * getAudioScale('music'), ctx.currentTime);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.9);
+      subOsc.connect(subGain);
+      subGain.connect(master);
+      subOsc.start(ctx.currentTime);
+      subOsc.stop(ctx.currentTime + 0.95);
+    } catch {
+      // Ignorar si el contexto aún no arrancó
+    }
+
+    // Línea de bajo rodante oscura (D1 -> D2 -> F1 -> Bb1 -> G1 -> A1)
     const bassPattern: Array<number | null> = [
-      146.83, null, 293.66, 146.83, null, 174.61, 196.0, null,
-      116.54, null, 233.08, null, 130.81, null, 110.0, 123.47,
-      98.0, null, 196.0, 98.0, null, 174.61, 164.81, null,
-      110.0, null, 220.0, 110.0, 138.59, null, 164.81, 110.0,
+      73.42, 146.83, 73.42, 146.83, 87.31, 146.83, 73.42, 110.0,
+      58.27, 116.54, 58.27, 116.54, 65.41, 116.54, 58.27, 87.31,
+      49.0, 98.0, 49.0, 98.0, 55.0, 98.0, 49.0, 73.42,
+      55.0, 110.0, 69.3, 110.0, 82.41, 110.0, 116.54, 110.0,
     ];
 
+    // Melodía principal cinematográfica, sombría y épica estilo Blade Runner / Darksynth
     const leadPattern: Array<[number, number] | null> = new Array(32).fill(null);
-    leadPattern[0] = [587.33, 1.8];  // D5
-    leadPattern[2] = [698.46, 1.6];  // F5
-    leadPattern[4] = [880.0, 2.2];   // A5
-    leadPattern[7] = [830.61, 1.6];  // Ab5 (tensión juicio)
-    leadPattern[9] = [783.99, 1.8];  // G5
-    leadPattern[11] = [698.46, 1.8]; // F5
-    leadPattern[13] = [659.25, 1.6]; // E5
-    leadPattern[15] = [554.37, 1.6]; // C#5
+    leadPattern[0] = [587.33, 2.4];  // D5 (llamada lejana)
+    leadPattern[3] = [698.46, 1.8];  // F5
+    leadPattern[5] = [659.25, 1.8];  // E5
+    leadPattern[7] = [587.33, 2.2];  // D5
+    leadPattern[10] = [554.37, 3.2]; // C#5 (tensión amarga)
 
-    leadPattern[16] = [880.0, 2.0];  // A5
-    leadPattern[19] = [932.33, 1.8]; // Bb5
-    leadPattern[21] = [880.0, 1.8];  // A5
-    leadPattern[23] = [783.99, 1.8]; // G5
-    leadPattern[25] = [698.46, 1.8]; // F5
-    leadPattern[27] = [659.25, 1.8]; // E5
-    leadPattern[29] = [587.33, 2.6]; // D5
+    leadPattern[16] = [466.16, 2.0]; // Bb4
+    leadPattern[19] = [440.0, 1.8];  // A4
+    leadPattern[21] = [392.0, 1.8];  // G4
+    leadPattern[23] = [440.0, 2.0];  // A4
+    leadPattern[26] = [587.33, 3.8]; // D5 (cierre trágico)
 
-    const defeatStabs: Record<number, number[]> = {
-      0: [293.66, 349.23, 440.0],  // Dm
-      8: [233.08, 293.66, 349.23], // Bb
-      16: [196.0, 233.08, 293.66], // Gm
-      24: [220.0, 277.18, 329.63], // A
+    // Acordes densos analógicos
+    const stabs: Record<number, number[]> = {
+      0: [146.83, 220.0, 293.66, 349.23], // Dm
+      8: [116.54, 174.61, 233.08, 293.66], // Bb
+      16: [98.0, 146.83, 196.0, 233.08],   // Gm
+      24: [110.0, 164.81, 220.0, 277.18],  // A7
     };
 
+    // Arpegio de tensión cibernética en semicorcheas
+    const arpNotes = [293.66, 349.23, 440.0, 587.33, 698.46, 587.33, 440.0, 349.23];
+
     let stepIndex = 0;
-    let nextTime = ctx.currentTime + 0.03;
+    let nextTime = ctx.currentTime + 0.04;
     let finishScheduled = false;
     const maxLoops = 2;
     const maxSteps = 32 * maxLoops;
@@ -1750,40 +1717,57 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
     const scheduleStep = (time: number, idx: number) => {
       const s = idx % 32;
 
-      if (s % 4 === 0 || s % 16 === 14) {
-        playPunchyKick(ctx, master, time, 0.5);
+      // Ritmo de batería contundente
+      if (s % 8 === 0 || s % 8 === 3) {
+        playPunchyKick(ctx, master, time, 0.58);
       }
       if (s % 8 === 4) {
-        playSnareClap(time, 0.27);
+        playSnareClap(time, 0.34);
       }
-      if (s % 2 === 1) {
-        playSoftHat(ctx, master, time, 0.09, 0.03);
-      }
+      playSoftHat(
+        ctx,
+        master,
+        time,
+        s % 4 === 2 ? 0.11 : s % 2 === 0 ? 0.08 : 0.04,
+        s % 4 === 2 ? 0.06 : 0.025
+      );
 
+      // Bajo saturado
       const b = bassPattern[s];
       if (b !== null) {
-        playSynthTone(b, time, stepSec * 1.4, 'sawtooth', 0.28, 820);
+        playSynthTone(b, time, stepSec * 1.4, 'sawtooth', 0.32, 950);
+        playSynthTone(b / 2, time, stepSec * 1.2, 'sine', 0.22, 400);
       }
 
-      const stab = defeatStabs[s];
+      // Acordes pads
+      const stab = stabs[s];
       if (stab) {
         stab.forEach((f) => {
-          playSynthTone(f, time, stepSec * 2.2, 'triangle', 0.11, 1900);
+          playSynthTone(f, time, stepSec * 3.2, 'sawtooth', 0.1, 1600);
+          playSynthTone(f, time, stepSec * 3.4, 'triangle', 0.13, 2400);
         });
       }
 
+      // Arpegio de pulso en los pasos impares
+      if (s % 2 === 1) {
+        const arpF = arpNotes[(s >> 1) % arpNotes.length];
+        playSynthTone(arpF, time, stepSec * 0.8, 'sine', 0.09, 3200);
+      }
+
+      // Melodía protagonista
       const hit = leadPattern[s];
       if (hit) {
         const [f, len] = hit;
         const dur = stepSec * len;
-        playSynthTone(f, time, dur, 'square', 0.16, 2400, -5);
-        playSynthTone(f, time, dur, 'triangle', 0.25, 3200, 5);
+        playSynthTone(f, time, dur, 'sawtooth', 0.24, 2800, -7);
+        playSynthTone(f, time, dur, 'square', 0.19, 2200, 7);
+        playSynthTone(f * 2, time, dur * 0.7, 'triangle', 0.1, 3800);
       }
     };
 
     const pump = () => {
       if (stopped || finishScheduled) return;
-      const targetVol = 0.55 * getAudioScale('music');
+      const targetVol = 0.58 * getAudioScale('music');
       master.gain.setValueAtTime(Math.max(0.0001, targetVol), ctx.currentTime);
       while (stepIndex < maxSteps && nextTime < ctx.currentTime + 0.14) {
         scheduleStep(nextTime, stepIndex);
@@ -1793,7 +1777,7 @@ export function playMatchResultTheme(didIWin: boolean): RetroPlaybackHandle {
       if (stepIndex >= maxSteps) {
         finishScheduled = true;
         const fadeStart = Math.max(ctx.currentTime + 0.04, nextTime + 0.08);
-        const fadeEnd = fadeStart + 0.5;
+        const fadeEnd = fadeStart + 0.6;
         master.gain.cancelScheduledValues(ctx.currentTime);
         master.gain.setValueAtTime(Math.max(0.0001, targetVol), fadeStart);
         master.gain.exponentialRampToValueAtTime(0.0001, fadeEnd);
@@ -2571,6 +2555,41 @@ export function playRadioSquelchSound(kind: 'tx_start' | 'tx_end'): void {
       emitSimpleTone(ctx, master, now, 1046.5, 0.055, 'triangle', 0.24);
       emitSimpleTone(ctx, master, now + 0.055, 783.99, 0.075, 'triangle', 0.22);
       playSoftHat(ctx, master, now + 0.11, 0.2, 0.045);
+    }
+  });
+}
+
+/**
+ * Señales sonoras claras para Luz Verde / Ámbar / Luz Roja.
+ */
+export function playRedLightSignal(phase: 'green' | 'warning' | 'red'): void {
+  withSfxContext(0.48, (ctx, master, now) => {
+    if (phase === 'green') {
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+        emitSimpleTone(ctx, master, now + idx * 0.06, f, 0.12, 'triangle', 0.35);
+      });
+    } else if (phase === 'warning') {
+      emitSimpleTone(ctx, master, now, 740.0, 0.08, 'square', 0.28);
+      emitSimpleTone(ctx, master, now + 0.12, 740.0, 0.08, 'square', 0.28);
+    } else {
+      emitSimpleTone(ctx, master, now, 185.0, 0.28, 'sawtooth', 0.45, 92);
+      emitSimpleTone(ctx, master, now + 0.14, 130.81, 0.35, 'sawtooth', 0.48, 65);
+    }
+  });
+}
+
+/**
+ * Sonido de caída o recogida de Drop táctico en el mapa.
+ */
+export function playSupplyDropSound(kind: 'spawn' | 'collect'): void {
+  withSfxContext(0.4, (ctx, master, now) => {
+    if (kind === 'spawn') {
+      emitSimpleTone(ctx, master, now, 987.77, 0.12, 'triangle', 0.3, 659.25);
+      emitSimpleTone(ctx, master, now + 0.11, 783.99, 0.18, 'triangle', 0.32);
+    } else {
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+        emitSimpleTone(ctx, master, now + idx * 0.05, f, 0.14, 'triangle', 0.34);
+      });
     }
   });
 }

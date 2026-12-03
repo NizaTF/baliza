@@ -242,6 +242,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
   );
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [videoExportSpeed, setVideoExportSpeed] = useState<0.5 | 1 | 2 | 4>(1);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -658,7 +659,7 @@ export const MatchRecapMap: React.FC<MatchRecapMapProps> = ({
     }
 
     const canvas = document.createElement('canvas');
-    const SIZE = 720;
+    const SIZE = 960;
     canvas.width = SIZE;
     canvas.height = SIZE;
     const ctx = canvas.getContext('2d');

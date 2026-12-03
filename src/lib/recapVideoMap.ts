@@ -1,4 +1,4 @@
-import { MAP_TILE_PROVIDERS } from './mapTiles';
+import { MAP_TILE_PROVIDERS } from './mapTileProviders';
 
 export interface LatLngBoundsBox {
   minLat: number;

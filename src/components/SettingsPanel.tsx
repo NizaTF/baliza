@@ -11,11 +11,13 @@ import {
   Footprints,
   History,
   Lock,
+  Palette,
   SlidersHorizontal,
   Sparkles,
   Stethoscope,
   Timer,
   Upload,
+  User,
   Volume2,
   VolumeX,
   X,
@@ -143,6 +145,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onOpenDiagnostic,
 }) => {
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
+  const [settingsTab, setSettingsTab] = useState<
+    'perfil' | 'aspecto' | 'audio' | 'datos'
+  >(() => (profile ? 'perfil' : 'aspecto'));
   const [localAchievementsOpen, setLocalAchievementsOpen] = useState(false);
   const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
   const [localDiagnosticOpen, setLocalDiagnosticOpen] = useState(false);
@@ -329,31 +334,67 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const content = (
     <div className="clean-card overflow-hidden">
       {/* Cabecera */}
-      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
-        <div>
-          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Configuración
-          </h1>
-          <p className="text-xs text-slate-500">
-            Personaliza tu perfil, el aspecto y los sonidos en este dispositivo.
-          </p>
+      <div className="border-b border-slate-100 px-4 py-4 sm:px-6 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              Configuración
+            </h1>
+            <p className="text-xs text-slate-500">
+              Todo ordenado por pestañas para llegar en un toque.
+            </p>
+          </div>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar configuración"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar configuración"
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        )}
+        <div
+          role="tablist"
+          aria-label="Secciones de configuración"
+          className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1"
+        >
+          {(
+            [
+              { id: 'perfil' as const, label: 'Perfil', Icon: User },
+              { id: 'aspecto' as const, label: 'Aspecto', Icon: Palette },
+              { id: 'audio' as const, label: 'Sonido', Icon: Volume2 },
+              { id: 'datos' as const, label: 'Datos', Icon: Activity },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = settingsTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSettingsTab(id)}
+                className={`inline-flex min-h-[40px] flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 rounded-lg px-1.5 py-1 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="divide-y divide-slate-100 px-5 sm:px-6">
-        {/* 0. Perfil de jugador (emoji libre y color personalizado) */}
-        {profile && onProfileChange && (
+      <div className="divide-y divide-slate-100 px-4 sm:px-6">
+        {/* PESTAÑA PERFIL: jugador y cosméticos */}
+        {settingsTab === 'perfil' && profile && onProfileChange && (
           <section className="py-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
@@ -376,7 +417,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         )}
 
         {/* 0.5. Colores de texto y efectos de icono desbloqueables por logros */}
-        <section className="py-5 space-y-3.5">
+        {settingsTab === 'perfil' && (
+          <section className="py-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Sparkles className="h-4 w-4 text-amber-600" aria-hidden="true" />
@@ -673,10 +715,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
             );
           })()}
-        </section>
+          </section>
+        )}
 
-        {/* 0.8. Tu actividad acumulada (kilómetros, calorías, pasos y récords) */}
-        <section className="py-5 space-y-3.5">
+        {/* PESTAÑA DATOS: actividad acumulada, diagnóstico, backup y créditos */}
+        {settingsTab === 'datos' && (
+          <section className="py-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-emerald-600" aria-hidden="true" />
@@ -766,11 +810,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               Solo partidas reales (sin modo debug)
             </span>
           </div>
-        </section>
+          </section>
+        )}
 
-        {/* 1. Tema y Fuente */}
-        <section className="py-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Apariencia</h2>
+        {/* PESTAÑA ASPECTO: tema, fuente, escala y mapa */}
+        {settingsTab === 'aspecto' && (
+          <section className="py-5 space-y-4">
+            <h2 className="text-sm font-semibold text-slate-900">Apariencia</h2>
 
           <div className="space-y-2">
             <p className="text-xs font-medium text-slate-500">Tema</p>
@@ -851,10 +897,45 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               })}
             </div>
           </div>
-        </section>
 
-        {/* 2. Música y Sonidos */}
-        <section className="py-5 space-y-5">
+          <div className="space-y-1.5 border-t border-slate-100 pt-4">
+              <p className="text-sm font-semibold text-slate-900">
+                Orientación del mapa
+              </p>
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                {(
+                  [
+                    { id: 'north' as const, label: 'Norte arriba' },
+                    { id: 'heading' as const, label: 'Hacia donde miro' },
+                  ]
+                ).map((opt) => {
+                  const active = prefs.mapOrientation === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updatePrefs({ mapOrientation: opt.id })}
+                      className={`min-h-[38px] rounded-lg px-2 text-xs sm:text-sm font-semibold transition-colors ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-slate-500">
+                «Hacia donde miro» gira el mapa con la brújula de tu móvil.
+              </p>
+            </div>
+          </section>
+        )}
+
+        {/* PESTAÑA AUDIO Y JUEGO */}
+        {settingsTab === 'audio' && (
+          <section className="py-5 space-y-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">
               Música y sonidos
@@ -980,149 +1061,122 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
             )}
           </div>
-        </section>
+          </section>
+        )}
 
-        {/* 3. Extras */}
-        <section className="py-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Extras</h2>
-
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-slate-900">Vibración</p>
-              <p className="text-xs text-slate-500">
-                Vibra en avisos importantes (si el móvil lo permite).
-              </p>
-            </div>
-            <SimpleSwitch
-              checked={prefs.vibrationEnabled}
-              ariaLabel="Activar o desactivar vibración"
-              onToggle={() => {
-                const next = !prefs.vibrationEnabled;
-                updatePrefs({ vibrationEnabled: next });
-                if (next) triggerHaptic(20);
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Mantener pantalla encendida
-              </p>
-              <p className="text-xs text-slate-500">
-                Evita que el móvil se bloquee durante la partida. Desactívalo si juegas en el bolsillo para ahorrar batería.
-              </p>
-            </div>
-            <SimpleSwitch
-              checked={prefs.keepScreenAwake}
-              ariaLabel="Mantener pantalla siempre encendida"
-              onToggle={() =>
-                updatePrefs({ keepScreenAwake: !prefs.keepScreenAwake })
-              }
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-sm font-semibold text-slate-900">
-              Orientación del mapa
-            </p>
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-              {(
-                [
-                  { id: 'north' as const, label: 'Norte arriba' },
-                  { id: 'heading' as const, label: 'Hacia donde miro' },
-                ]
-              ).map((opt) => {
-                const active = prefs.mapOrientation === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => updatePrefs({ mapOrientation: opt.id })}
-                    className={`min-h-[38px] rounded-lg px-2 text-xs sm:text-sm font-semibold transition-colors ${
-                      active
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-xs text-slate-500">
-              «Hacia donde miro» gira el mapa con la brújula de tu móvil.
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Avisos por voz en partida
-              </p>
-              <p className="text-xs text-slate-500">
-                Frases cortas al empezar la caza, cerrarse la zona o acercarse un rival.
-              </p>
-            </div>
-            <SimpleSwitch
-              checked={prefs.voiceAlertsEnabled}
-              ariaLabel="Activar avisos por voz en partida"
-              onToggle={() =>
-                updatePrefs({ voiceAlertsEnabled: !prefs.voiceAlertsEnabled })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Animaciones suaves
-              </p>
-              <p className="text-xs text-slate-500">
-                Reduce efectos rápidos de movimiento en la interfaz.
-              </p>
-            </div>
-            <SimpleSwitch
-              checked={prefs.reducedMotion}
-              ariaLabel="Reducir animaciones"
-              onToggle={() =>
-                updatePrefs({ reducedMotion: !prefs.reducedMotion })
-              }
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenDiagnostic) {
-                  onOpenDiagnostic();
-                } else {
-                  setLocalDiagnosticOpen(true);
-                }
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              <Stethoscope className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-              <span>Centro de diagnóstico y permisos</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => savePreferences({ ...DEFAULT_PREFERENCES })}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2"
-            >
-              Restablecer ajustes por defecto
-            </button>
-          </div>
-        </section>
-
-        {/* 3.5. Copia de seguridad y traspaso */}
-        <section className="py-5 space-y-3">
-          <div>
+        {/* 3. Extras de partida dentro de Audio y Juego */}
+        {settingsTab === 'audio' && (
+          <section className="py-5 space-y-4">
             <h2 className="text-sm font-semibold text-slate-900">
-              Copia de seguridad y traspaso
+              Sensores, pantalla y juego
             </h2>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">Vibración</p>
+                <p className="text-xs text-slate-500">
+                  Vibra en avisos importantes (si el móvil lo permite).
+                </p>
+              </div>
+              <SimpleSwitch
+                checked={prefs.vibrationEnabled}
+                ariaLabel="Activar o desactivar vibración"
+                onToggle={() => {
+                  const next = !prefs.vibrationEnabled;
+                  updatePrefs({ vibrationEnabled: next });
+                  if (next) triggerHaptic(20);
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Mantener pantalla encendida
+                </p>
+                <p className="text-xs text-slate-500">
+                  Evita que el móvil se bloquee durante la partida. Desactívalo si juegas en el bolsillo para ahorrar batería.
+                </p>
+              </div>
+              <SimpleSwitch
+                checked={prefs.keepScreenAwake}
+                ariaLabel="Mantener pantalla siempre encendida"
+                onToggle={() =>
+                  updatePrefs({ keepScreenAwake: !prefs.keepScreenAwake })
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Avisos por voz en partida
+                </p>
+                <p className="text-xs text-slate-500">
+                  Frases cortas al empezar la caza, cerrarse la zona o acercarse un rival.
+                </p>
+              </div>
+              <SimpleSwitch
+                checked={prefs.voiceAlertsEnabled}
+                ariaLabel="Activar avisos por voz en partida"
+                onToggle={() =>
+                  updatePrefs({ voiceAlertsEnabled: !prefs.voiceAlertsEnabled })
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Animaciones suaves
+                </p>
+                <p className="text-xs text-slate-500">
+                  Reduce efectos rápidos de movimiento en la interfaz.
+                </p>
+              </div>
+              <SimpleSwitch
+                checked={prefs.reducedMotion}
+                ariaLabel="Reducir animaciones"
+                onToggle={() =>
+                  updatePrefs({ reducedMotion: !prefs.reducedMotion })
+                }
+              />
+            </div>
+          </section>
+        )}
+
+        {/* 3.5. Diagnóstico y Copia de seguridad (dentro de Datos) */}
+        {settingsTab === 'datos' && (
+          <section className="py-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenDiagnostic) {
+                    onOpenDiagnostic();
+                  } else {
+                    setLocalDiagnosticOpen(true);
+                  }
+                }}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <Stethoscope className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                <span>Centro de diagnóstico y permisos</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => savePreferences({ ...DEFAULT_PREFERENCES })}
+                className="min-h-[38px] text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2"
+              >
+                Restablecer ajustes
+              </button>
+            </div>
+
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Copia de seguridad y traspaso
+              </h2>
             <p className="text-xs text-slate-500">
               Guarda o pasa a otro móvil tu perfil, logros, estadísticas, historial y modos personalizados.
             </p>
@@ -1214,53 +1268,56 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               {backupFeedback.message}
             </p>
           )}
-        </section>
+          </section>
+        )}
 
         {/* 4. Versión, autor y Buy Me a Coffee */}
-        <section className="py-5 space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p
-                onClick={handleVersionTap}
-                className="text-sm font-semibold text-slate-900 select-none cursor-default touch-manipulation"
-              >
-                Baliza Hunt · v{APP_VERSION}
-              </p>
-              <p className="text-xs text-slate-500 select-none cursor-default">
-                Creado por <strong className="text-slate-700">{APP_AUTHOR}</strong>
-              </p>
-            </div>
+        {settingsTab === 'datos' && (
+          <section className="py-5 space-y-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p
+                  onClick={handleVersionTap}
+                  className="text-sm font-semibold text-slate-900 select-none cursor-default touch-manipulation"
+                >
+                  Baliza Hunt · v{APP_VERSION}
+                </p>
+                <p className="text-xs text-slate-500 select-none cursor-default">
+                  Creado por <strong className="text-slate-700">{APP_AUTHOR}</strong>
+                </p>
+              </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenAchievements) {
-                    onOpenAchievements();
-                  } else {
-                    setLocalAchievementsOpen(true);
-                  }
-                }}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"
-              >
-                <Award className="h-4 w-4 text-amber-600" aria-hidden="true" />
-                <span>Logros</span>
-              </button>
-              <ShareAppButton variant="settings" />
-              <a
-                href={BUY_ME_A_COFFEE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={handleBuyMeACoffeeClick}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#FFDD00] px-4 py-2 text-sm font-bold text-slate-950 shadow-xs transition-transform hover:brightness-95 active:scale-[0.99]"
-              >
-                <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Invítame a un café · Buy Me a Coffee</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
-              </a>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAchievements) {
+                      onOpenAchievements();
+                    } else {
+                      setLocalAchievementsOpen(true);
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Award className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                  <span>Logros</span>
+                </button>
+                <ShareAppButton variant="settings" />
+                <a
+                  href={BUY_ME_A_COFFEE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={handleBuyMeACoffeeClick}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#FFDD00] px-4 py-2 text-sm font-bold text-slate-950 shadow-xs transition-transform hover:brightness-95 active:scale-[0.99]"
+                >
+                  <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Invítame a un café · Buy Me a Coffee</span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                </a>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
       </div>
       {localAchievementsOpen && (
         <AchievementsModal onClose={() => setLocalAchievementsOpen(false)} />

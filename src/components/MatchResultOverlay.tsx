@@ -135,24 +135,24 @@ const TROPHY_SPRITE_16: string[] = [
   '...OOOOOOOOOO...',
 ];
 
-// Escudo partido pixel-art 16x16 para DERROTA (distinto de la calavera de eliminación)
-const DEFEAT_SHIELD_SPRITE_16: string[] = [
-  '..OOOOOOOOOOOO..',
-  '.OSSSSSSSSSSSSO.',
-  '.OSDDDDDDDDDDSO.',
-  '.OSDD..WW..DDSO.',
-  '.OSD...WW...DSO.',
-  '.OSD..WW....DSO.',
-  '.OSDDWWDDDDDDSO.',
-  '.OSDDWWDDDDDDSO.',
-  '..OSDDWWDDDDDSO.',
-  '..OSDDDWWDDDSO..',
-  '...OSDDDWDDDSO..',
-  '...OSDDDDWDSO...',
-  '....OSDDDDDSO...',
-  '.....OSDDDSO....',
-  '......OSDSO.....',
-  '.......OOO......',
+// Calavera cibernética pixel-art 16x16 para DERROTA con visor óptico carmesí y circuitos de fallo
+const DEFEAT_CYBERSKULL_SPRITE_16: string[] = [
+  '...OOOOOOOOOO...',
+  '..OSSSSSSSSSSO..',
+  '.OSWWWWWWWWWWSO.',
+  '.OSWDDDDDDDDWSO.',
+  'OSWDEEDDDDEEDWSO', // EE = Ojos láser ópticos carmesí
+  'OSWDEEDDDDEEDWSO',
+  'OSWDDDDDDDDDDWSO',
+  '.OSWDDDRRDDDWSO.', // RR = Sensor nasal cibernético
+  '..OSWDDDDDDWSO..',
+  '...OSWDRRDWSO...',
+  '..OOSWEEEEWSOO..', // EEEE = Dientes de rejilla de energía neón
+  '.OSDDWWWWWWDDSO.',
+  '.OSD..WWWW..DSO.',
+  '..OSD.WWWW.DSO..',
+  '...OSD....DSO...',
+  '....OOOOOOOO....',
 ];
 
 function buildWordRects(word: string): {
@@ -215,7 +215,13 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   onEndMatch,
   onDismiss,
 }) => {
-  const [phase, setPhase] = useState<'cinematic' | 'summary'>('cinematic');
+  const isLateJoinSpectator = Boolean(
+    currentPlayerId && caughtMap[currentPlayerId]?.byPlayerId === 'late_join'
+  );
+
+  const [phase, setPhase] = useState<'cinematic' | 'summary'>(() =>
+    isLateJoinSpectator ? 'summary' : 'cinematic'
+  );
   const [summaryTab, setSummaryTab] = useState<'scoreboard' | 'recap'>('scoreboard');
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -268,7 +274,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   );
 
   useEffect(() => {
-    if (recordedOutcomeRef.current || !currentPlayerId) return;
+    if (recordedOutcomeRef.current || !currentPlayerId || isLateJoinSpectator) return;
     recordedOutcomeRef.current = true;
     const catchesByMe = Object.values(caughtMap).filter(
       (c) => c.byPlayerId === currentPlayerId
@@ -299,7 +305,8 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
           ev.byPlayerId !== 'storm' &&
           ev.byPlayerId !== 'anticheat' &&
           ev.byPlayerId !== 'photo' &&
-          ev.byPlayerId !== 'camp'
+          ev.byPlayerId !== 'camp' &&
+          ev.byPlayerId !== 'late_join'
       )
       .map((ev) => ({
         byPlayerId: ev.byPlayerId,
@@ -401,6 +408,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
 
   // Reproducir música de Victoria (una sola vez por partida) o Derrota al aparecer la cinemática
   useEffect(() => {
+    if (isLateJoinSpectator) return;
     const victoryKey = `${matchKey || 'default'}:${didIWin ? 'win' : 'lose'}`;
     if (didIWin && playedVictoryThemeKeys.has(victoryKey)) {
       const timer = window.setTimeout(() => {
@@ -516,222 +524,191 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
       lastMs = now;
       const elapsed = prefersReducedMotion ? 1.8 : (now - startMs) / 1000;
 
-      // Fondo base de juicio
-      drawRect(0, 0, W, H, '#000000');
+      // Movimiento de temblor en impacto de derrota
+      const shakeX =
+        !didIWin && !prefersReducedMotion && (elapsed < 0.55 || (Math.sin(elapsed * 22) > 0.88 && elapsed < 2.8))
+          ? Math.round((Math.random() - 0.5) * 4)
+          : 0;
+      const shakeY =
+        !didIWin && !prefersReducedMotion && (elapsed < 0.55 || (Math.sin(elapsed * 22) > 0.88 && elapsed < 2.8))
+          ? Math.round((Math.random() - 0.5) * 4)
+          : 0;
 
-      // Líneas cinéticas de velocidad (Class Trial)
-      const speedColor = didIWin ? '#061A18' : '#160710';
-      for (let y = 0; y < H; y += 6) {
-        const stripeShift = Math.floor((y + elapsed * 36) % 12);
-        if (stripeShift < 5) {
-          drawRect(0, y, W, 2, speedColor);
-        }
-      }
+      drawRect(0, 0, W, H, didIWin ? '#09090B' : '#0B0407');
 
-      // En Derrota: fondo dividido icónico blanco/negro estilo Monokuma tras el emblema
-      if (!didIWin) {
-        drawRect(0, 0, W / 2, H, '#09090B');
-        drawRect(W / 2, 0, W / 2, H, '#18181B');
-        // Línea central divisoria sutil
-        drawRect(W / 2 - 1, 0, 2, H, 'rgba(255, 255, 255, 0.08)');
-      }
-
-      // Barras superior e inferior tipo cinta policial de juicio (blanco/negro + color clave)
-      const bandAccent = didIWin ? '#00F5D4' : '#FF1E6E';
-      drawRect(0, 0, W, 5, '#18181B');
-      drawRect(0, H - 5, W, 5, '#18181B');
-      for (let x = -16; x < W + 16; x += 16) {
-        const shift = Math.round((elapsed * 28) % 16);
-        drawRect(x + shift, 0, 8, 5, bandAccent);
-        drawRect(x - shift, H - 5, 8, 5, bandAccent);
-      }
-
-      const impactT = 0.65;
+      const cx = W / 2;
+      const cy = H / 2;
 
       if (didIWin) {
-        // Haz de foco radial giratorio + tambor revólver de Balas de la Verdad
-        const rayRot = elapsed * 1.15;
-        ctx.fillStyle = 'rgba(0, 245, 212, 0.16)';
-        for (let r = 0; r < 8; r++) {
-          const ang = rayRot + (r * Math.PI) / 4;
-          for (let step = 18; step < 76; step += 4) {
-            const rx = W / 2 + Math.cos(ang) * step;
-            const ry = H / 2 + Math.sin(ang) * step;
-            ctx.fillRect(Math.round(rx) - 1, Math.round(ry) - 1, 3, 3);
-          }
+        // RADAR TÁCTICO DE VICTORIA (Verde/Cian militar con barrido láser)
+        ctx.strokeStyle = 'rgba(0, 245, 212, 0.28)';
+        ctx.lineWidth = 1;
+        for (let r = 16; r < 75; r += 16) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
         }
 
-        // Tambor de 6 cámaras en la esquina/centro girando antes del disparo (0 - 0.7s)
-        if (elapsed < impactT + 0.15) {
-          const cylSpin = elapsed * 10;
-          const cx = W / 2;
-          const cy = H / 2;
-          drawRect(cx - 26, cy - 26, 52, 52, '#18181B');
-          drawRect(cx - 26, cy - 26, 52, 2, '#00F5D4');
-          drawRect(cx - 26, cy + 24, 52, 2, '#00F5D4');
-          for (let ch = 0; ch < 6; ch++) {
-            const a = cylSpin + (ch * Math.PI) / 3;
-            const hx = cx + Math.cos(a) * 14;
-            const hy = cy + Math.sin(a) * 14;
-            drawRect(hx - 4, hy - 4, 8, 8, ch === 0 ? '#FACC15' : '#00F5D4');
-            drawRect(hx - 2, hy - 2, 4, 4, '#09090B');
-          }
+        drawRect(cx - 1, 10, 2, H - 20, 'rgba(0, 245, 212, 0.22)');
+        drawRect(10, cy - 1, W - 20, 2, 'rgba(0, 245, 212, 0.22)');
+
+        // Barrido de radar giratorio
+        const sweepAngle = elapsed * 2.2;
+        ctx.fillStyle = 'rgba(0, 245, 212, 0.14)';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, 70, sweepAngle, sweepAngle + 0.65, false);
+        ctx.lineTo(cx, cy);
+        ctx.fill();
+
+        // Satélites de extracción asegurados
+        for (let i = 0; i < 5; i++) {
+          const px = cx + Math.cos(i * 1.3 + elapsed * 0.5) * (24 + i * 8);
+          const py = cy + Math.sin(i * 1.7 - elapsed * 0.5) * (20 + i * 7);
+          const active = Math.floor(elapsed * 4 + i) % 2 === 0;
+          drawRect(px - 2, py - 2, 4, 4, active ? '#00F5D4' : '#FACC15');
         }
 
-        // Mirilla / rombo geométrico pulsante tras el trofeo tras el impacto
-        if (elapsed >= impactT) {
-          const haloPulse = Math.round(Math.sin(elapsed * 6.5) * 3);
-          const boxR = 42 + haloPulse;
-          drawRect(W / 2 - boxR, H / 2 - boxR, boxR * 2, boxR * 2, 'rgba(0, 245, 212, 0.08)');
-          drawRect(W / 2 - boxR, H / 2 - boxR, boxR * 2, 2, 'rgba(0, 245, 212, 0.55)');
-          drawRect(W / 2 - boxR, H / 2 + boxR - 2, boxR * 2, 2, 'rgba(0, 245, 212, 0.55)');
-          drawRect(W / 2 - boxR, H / 2 - boxR, 2, boxR * 2, 'rgba(250, 204, 21, 0.35)');
-          drawRect(W / 2 + boxR - 2, H / 2 - boxR, 2, boxR * 2, 'rgba(250, 204, 21, 0.35)');
-        }
+        // Anillo de bloqueo GPS central
+        const lockR = 26 + Math.sin(elapsed * 5) * 3;
+        ctx.strokeStyle = '#00F5D4';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, lockR, 0, Math.PI * 2);
+        ctx.stroke();
       } else {
-        // Foco frío de juicio + retícula de veredicto en Derrota
-        const spotPulse = Math.round(Math.sin(elapsed * 4.2) * 3);
-        const spotW = 82 + spotPulse;
-        drawRect(W / 2 - spotW / 2, 10, spotW, H - 20, 'rgba(255, 255, 255, 0.05)');
-        drawRect(W / 2 - 44, H / 2 - 44, 88, 88, 'rgba(255, 30, 110, 0.09)');
-        // Círculo monocromo mitad negro / mitad blanco detrás del escudo
-        const crestR = 44;
-        for (let dy = -crestR; dy <= crestR; dy += 3) {
-          const halfSpan = Math.floor(Math.sqrt(Math.max(0, crestR * crestR - dy * dy)));
-          drawRect(W / 2 - halfSpan, H / 2 + dy, halfSpan, 3, 'rgba(24, 24, 27, 0.85)');
-          drawRect(W / 2, H / 2 + dy, halfSpan, 3, 'rgba(255, 255, 255, 0.14)');
+        // ANIMACIÓN DE DERROTA: ALERTA ROJA, FOCOS DE EMBOSCADA Y ONDAS DE CHOQUE
+        // Cuadrícula táctica en alerta roja
+        for (let x = 0; x < W; x += 16) {
+          drawRect(x, 0, 1, H, 'rgba(255, 30, 110, 0.1)');
         }
+        for (let y = 0; y < H; y += 16) {
+          drawRect(0, y, W, 1, 'rgba(255, 30, 110, 0.1)');
+        }
+
+        // Focos de búsqueda cruzados desde esquinas superiores
+        const lightAngle1 = Math.sin(elapsed * 1.8) * 0.45;
+        const lightAngle2 = -Math.cos(elapsed * 1.6) * 0.45;
+        ctx.fillStyle = 'rgba(255, 30, 110, 0.08)';
+        ctx.beginPath();
+        ctx.moveTo(10, 10);
+        ctx.lineTo(cx + Math.sin(lightAngle1) * 70 - 24, H);
+        ctx.lineTo(cx + Math.sin(lightAngle1) * 70 + 24, H);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(W - 10, 10);
+        ctx.lineTo(cx + Math.sin(lightAngle2) * 70 - 24, H);
+        ctx.lineTo(cx + Math.sin(lightAngle2) * 70 + 24, H);
+        ctx.closePath();
+        ctx.fill();
+
+        // Ondas de choque concéntricas de alarma expandiéndose
+        for (let r = 0; r < 3; r++) {
+          const ringProg = (elapsed * 1.4 + r * 0.33) % 1;
+          const ringR = 14 + ringProg * 62;
+          ctx.strokeStyle = `rgba(255, 30, 110, ${Math.max(0, 0.48 * (1 - ringProg))})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Cinta de precaución superior e inferior estilo peligro
+        drawRect(0, 0, W, 4, '#18181B');
+        drawRect(0, H - 4, W, 4, '#18181B');
+        for (let x = -8; x < W + 8; x += 12) {
+          const shift = Math.floor((elapsed * 24) % 12);
+          drawRect(x + shift, 0, 6, 4, '#FF1E6E');
+          drawRect(x - shift, H - 4, 6, 4, '#FF1E6E');
+        }
+
+        // Balizas luminosas parpadeantes en esquinas
+        const beaconOn = Math.floor(elapsed * 5) % 2 === 0;
+        drawRect(6, 6, 4, 4, beaconOn ? '#FF1E6E' : '#450A0A');
+        drawRect(W - 10, 6, 4, 4, beaconOn ? '#FF1E6E' : '#450A0A');
+        drawRect(6, H - 10, 4, 4, beaconOn ? '#FF1E6E' : '#450A0A');
+        drawRect(W - 10, H - 10, 4, 4, beaconOn ? '#FF1E6E' : '#450A0A');
+
+        // Retículas de esquina tácticas [  ]
+        ctx.strokeStyle = '#FF1E6E';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(14, 8); ctx.lineTo(8, 8); ctx.lineTo(8, 14);
+        ctx.moveTo(W - 14, 8); ctx.lineTo(W - 8, 8); ctx.lineTo(W - 8, 14);
+        ctx.moveTo(8, H - 14); ctx.lineTo(8, H - 8); ctx.lineTo(14, H - 8);
+        ctx.moveTo(W - 14, H - 8); ctx.lineTo(W - 8, H - 8); ctx.lineTo(W - 8, H - 14);
+        ctx.stroke();
       }
 
-      // Dibujar sprite 16x16 (en Victoria aparece con fuerza tras el disparo de Bala de la Verdad)
-      const sprite = didIWin ? TROPHY_SPRITE_16 : DEFEAT_SHIELD_SPRITE_16;
-      const scale = 5; // 80x80
+      // Dibujar sprite central (Trofeo en Victoria / Calavera Cibernética en Derrota)
+      const sprite = didIWin ? TROPHY_SPRITE_16 : DEFEAT_CYBERSKULL_SPRITE_16;
+      const scale = 5;
       const spriteSize = 16 * scale;
-      const impactShake =
-        !prefersReducedMotion && elapsed >= impactT && elapsed < impactT + 0.28
-          ? Math.round(Math.sin(elapsed * 82) * 4)
-          : 0;
-      const bounceY = didIWin
-        ? Math.round(Math.sin(elapsed * 6.4) * 4)
-        : Math.min(4, Math.floor(elapsed * 2.4));
-      const splitOffset =
-        !didIWin && elapsed > impactT
-          ? Math.min(5, Math.floor((elapsed - impactT) * 10))
-          : 0;
+      const baseX = Math.floor(W / 2 - spriteSize / 2) + shakeX;
+      const baseY = Math.floor(H / 2 - spriteSize / 2) + shakeY;
+      const bounceY = didIWin ? Math.round(Math.sin(elapsed * 5) * 3) : 0;
 
-      const showMainSprite = !didIWin || elapsed >= impactT - 0.06;
+      // Trazador láser horizontal emitido por los ojos de la calavera en Derrota
+      if (!didIWin) {
+        const laserGlow = Math.sin(elapsed * 8) > 0 ? 'rgba(255, 0, 85, 0.55)' : 'rgba(255, 30, 110, 0.3)';
+        drawRect(0, baseY + 4.5 * scale, W, 1, laserGlow);
+      }
 
-      if (showMainSprite) {
-        const baseX = Math.floor(W / 2 - spriteSize / 2) + impactShake;
-        const baseY = Math.floor(H / 2 - spriteSize / 2) + bounceY;
-
-        // Sombra suelo nítida
-        drawRect(W / 2 - 32, 134, 64, 4, didIWin ? '#064E3B' : '#27272A');
-
-        const shineCol = Math.floor((elapsed * 18) % 24) - 4;
-
-        for (let row = 0; row < 16; row++) {
-          const line = sprite[row];
-          for (let col = 0; col < 16; col++) {
-            const ch = line[col];
-            if (ch === '.') continue;
-            let color = '#FFFFFF';
-            if (didIWin) {
-              color =
-                ch === 'O'
-                  ? '#09090B'
-                  : ch === 'Y'
-                  ? col === shineCol || col === shineCol + 1
-                    ? '#FEF08A'
-                    : '#FACC15'
-                  : ch === 'W'
-                  ? '#FFFFFF'
-                  : ch === 'G'
-                  ? '#00F5D4'
-                  : '#10B981';
-            } else {
-              color =
-                ch === 'O'
-                  ? '#FFFFFF'
-                  : ch === 'S'
-                  ? col < 8
-                    ? '#E4E4E7'
-                    : '#52525B'
-                  : ch === 'D'
-                  ? col < 8
-                    ? '#27272A'
-                    : '#09090B'
-                  : '#FF1E6E'; // grieta magenta Danganronpa
-            }
-            const crackShiftX = !didIWin ? (col < 8 ? -splitOffset : splitOffset) : 0;
-            const crackShiftY = !didIWin && elapsed > impactT ? (col < 8 ? -1 : 1) : 0;
-            drawRect(
-              baseX + col * scale + crackShiftX,
-              baseY + row * scale + crackShiftY,
-              scale,
-              scale,
-              color
-            );
+      for (let row = 0; row < 16; row++) {
+        const line = sprite[row];
+        for (let col = 0; col < 16; col++) {
+          const ch = line[col];
+          if (ch === '.') continue;
+          let color = '#FFFFFF';
+          if (didIWin) {
+            color =
+              ch === 'O'
+                ? '#09090B'
+                : ch === 'Y'
+                ? '#FACC15'
+                : ch === 'W'
+                ? '#FFFFFF'
+                : ch === 'G'
+                ? '#00F5D4'
+                : '#10B981';
+          } else {
+            color =
+              ch === 'O'
+                ? '#09090B'
+                : ch === 'S'
+                ? '#64748B'
+                : ch === 'W'
+                ? '#F1F5F9'
+                : ch === 'D'
+                ? '#0F172A'
+                : ch === 'R'
+                ? '#991B1B'
+                : Math.sin(elapsed * 10) > 0
+                ? '#FF0055'
+                : '#FF3366';
           }
+          drawRect(baseX + col * scale, baseY + row * scale + bounceY, scale, scale, color);
         }
       }
 
-      // Bala de la Verdad cruzando de lado a lado (Victoria) / Tajo diagonal magenta (Derrota)
-      if (!prefersReducedMotion && elapsed >= 0.42 && elapsed <= 0.92) {
-        const slashProg = (elapsed - 0.42) / 0.5;
-        const lineX = Math.round(slashProg * (W + 40));
-        if (didIWin) {
-          // Estela + proyectil Bala de Verdad
-          drawRect(Math.max(0, lineX - 52), H / 2 - 3, 44, 6, '#00F5D4');
-          drawRect(Math.max(0, lineX - 18), H / 2 - 5, 16, 10, '#FACC15');
-          drawRect(Math.max(0, lineX - 8), H / 2 - 3, 12, 6, '#FFFFFF');
-        } else {
-          for (let s = 0; s < 40; s++) {
-            const px = Math.round(slashProg * (W + 44)) - s * 4;
-            const py = Math.round(H - (px / W) * H);
-            if (px >= 0 && px < W && py >= 0 && py < H) {
-              drawRect(px, py - 2, 5, 4, s < 7 ? '#FFFFFF' : '#FF1E6E');
-            }
-          }
-        }
+      // Bandas de estática / glitch en Derrota
+      if (!didIWin && !prefersReducedMotion && Math.floor(elapsed * 14) % 4 === 0) {
+        const gy = Math.floor((elapsed * 83) % (H - 8));
+        drawRect(0, gy, W, 3, 'rgba(255, 30, 110, 0.28)');
+        drawRect(0, (gy + 28) % H, W, 1, 'rgba(255, 255, 255, 0.35)');
       }
 
-      // Fragmentos de cristal estallando tras impacto en Victoria
-      if (!prefersReducedMotion && didIWin && elapsed >= impactT && elapsed < impactT + 1.1) {
-        for (const sh of shatterShards) {
-          sh.x += sh.vx * dt;
-          sh.y += sh.vy * dt;
-          drawRect(sh.x, sh.y, sh.size, sh.size, sh.color);
-        }
-      }
-
-      // Destello breve en el instante del veredicto
-      if (!prefersReducedMotion && elapsed >= impactT && elapsed < impactT + 0.07) {
-        drawRect(
-          0,
-          0,
-          W,
-          H,
-          didIWin ? 'rgba(0, 245, 212, 0.34)' : 'rgba(255, 30, 110, 0.34)'
-        );
-      }
-
-      // Partículas continuas de confeti o ceniza del juicio
-      if (!prefersReducedMotion) {
-        for (const p of particles) {
-          p.x += p.vx * dt;
-          p.y += p.vy * dt;
-          if (didIWin && p.y > H - 6) {
-            p.y = 6;
-            p.x = Math.random() * W;
-          } else if (!didIWin && p.y < 6) {
-            p.y = H - 6;
-            p.x = Math.random() * W;
-          }
-          if (p.x < 0) p.x += W;
-          if (p.x > W) p.x -= W;
-          drawRect(p.x, p.y, p.size, p.size, p.color);
-        }
+      // Partículas flotantes de satélite o estática
+      for (const p of particles) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.y > H) p.y = 0;
+        if (p.y < 0) p.y = H;
+        if (p.x > W) p.x = 0;
+        if (p.x < 0) p.x = W;
+        drawRect(p.x, p.y, p.size, p.size, p.color);
       }
 
       if (!prefersReducedMotion) {
@@ -829,58 +806,53 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   if (phase === 'cinematic') {
     const winningTeamLabel =
       winner === 'hiders'
-        ? '¡GANAN LOS FUGITIVOS!'
+        ? '¡LOS FUGITIVOS ESCAPARON CON GLORIA!'
         : infectionHeadline
         ? infectionHeadline.toUpperCase()
-        : '¡GANAN LOS BUSCADORES!';
+        : '¡LOS BUSCADORES DOMINAN EL MAPA!';
     const tapeLabel = didIWin
-      ? '· CLASE BALIZA · ¡CONTRAATAQUE! · BALA DE LA VERDAD · VICTORIA ·'
-      : '· VEREDICTO DEL JUICIO · CASO CERRADO · DERROTA ·';
+      ? '★ BALIZA HUNT CHAMPIONSHIP ★ EXTRACCIÓN EXITOSA ★ VICTORIA TOTAL ★'
+      : '⚠ SEÑAL GPS PERDIDA ⚠ EMBOSCADA CONFIRMADA ⚠ OBJETIVO CAÍDO ⚠ MISIÓN FALLIDA ⚠';
 
     return (
       <div
         role="dialog"
         aria-modal="true"
         aria-label={didIWin ? 'Victoria' : 'Derrota'}
-        className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col items-center justify-between overflow-hidden bg-black text-white select-none"
+        className={`fixed inset-0 z-50 flex h-[100dvh] w-full flex-col items-center justify-between overflow-hidden bg-black text-white select-none ${
+          didIWin ? 'shadow-[inset_0_0_120px_rgba(0,245,212,0.22)]' : 'shadow-[inset_0_0_120px_rgba(255,30,110,0.25)]'
+        }`}
       >
-        {/* Capas de textura CRT + semitono estilo Danganronpa */}
-        <div
-          className="pointer-events-none fixed inset-0 dr-scanlines opacity-55"
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none fixed inset-0 dr-halftone opacity-35"
-          aria-hidden="true"
-        />
+        {/* Capas CRT y viñeta inmersiva */}
+        <div className="pointer-events-none fixed inset-0 dr-scanlines opacity-50" aria-hidden="true" />
+        <div className="pointer-events-none fixed inset-0 dr-halftone opacity-30" aria-hidden="true" />
 
-        {/* Cinta superior continua estilo juicio escolar */}
+        {/* Cinta superior continua animada */}
         <div
-          className={`relative z-10 w-full overflow-hidden border-y-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.22em] ${
+          className={`relative z-10 w-full overflow-hidden border-y-2 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.25em] ${
             didIWin
-              ? 'border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]'
-              : 'border-[#FF1E6E] bg-[#FF1E6E]/15 text-[#FF1E6E]'
+              ? 'border-[#00F5D4] bg-[#00F5D4]/20 text-[#00F5D4] shadow-[0_0_20px_rgba(0,245,212,0.4)]'
+              : 'border-[#FF1E6E] bg-[#FF1E6E]/20 text-[#FF1E6E] shadow-[0_0_20px_rgba(255,30,110,0.4)]'
           }`}
         >
           <div className="dr-tape-track">
             <span className="px-4">{tapeLabel}</span>
             <span className="px-4">{tapeLabel}</span>
             <span className="px-4">{tapeLabel}</span>
-            <span className="px-4">{tapeLabel}</span>
           </div>
         </div>
 
-        {/* Cabecera pixel-art VICTORIA / DERROTA estilo Danganronpa */}
-        <header className="relative z-10 flex w-full max-w-xl flex-col items-center gap-2.5 px-4 pt-3 dr-slam-in">
+        {/* Cabecera impactante */}
+        <header className="relative z-10 flex w-full max-w-xl flex-col items-center gap-3 px-4 pt-4 dr-slam-in">
           <div
-            className={`-skew-x-12 border-2 px-4 py-1 font-mono text-[11px] font-extrabold uppercase tracking-[0.24em] ${
+            className={`-skew-x-12 border-2 px-5 py-1.5 font-mono text-xs font-black uppercase tracking-[0.28em] ${
               didIWin
-                ? 'border-[#00F5D4] bg-[#00F5D4] text-black shadow-[4px_4px_0_0_#FACC15]'
-                : 'border-[#FF1E6E] bg-[#FF1E6E] text-white shadow-[4px_4px_0_0_#FFFFFF]'
+                ? 'border-[#00F5D4] bg-[#00F5D4] text-black shadow-[6px_6px_0_0_#FACC15]'
+                : 'border-[#FF1E6E] bg-[#FF1E6E] text-white shadow-[6px_6px_0_0_#FFFFFF]'
             }`}
           >
             <span className="inline-block skew-x-12">
-              {didIWin ? '¡CONTRAATAQUE · BALA DE LA VERDAD!' : 'VEREDICTO DEL JUICIO'}
+              {didIWin ? '⚡ ¡MISIÓN CUMPLIDA · VICTORIA MAGISTRAL! ⚡' : '🚨 ¡EMBOSCADA · SEÑAL GPS PERDIDA! 🚨'}
             </span>
           </div>
 
@@ -888,7 +860,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             <svg
               viewBox={`-1 -1 ${bannerWord.width + 3} ${bannerWord.height + 3}`}
               shapeRendering="crispEdges"
-              className="h-auto w-full max-w-[350px] sm:max-w-[440px]"
+              className="h-auto w-full max-w-[360px] sm:max-w-[460px] drop-shadow-[0_0_15px_rgba(255,255,255,0.35)]"
               role="img"
               aria-label={didIWin ? 'VICTORIA' : 'DERROTA'}
             >
@@ -915,39 +887,39 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             </svg>
           </div>
 
-          <div className="text-center space-y-1">
+          <div className="text-center space-y-1.5 px-2">
             <p
-              className={`font-display text-sm sm:text-base font-bold uppercase tracking-wider ${
+              className={`font-display text-base sm:text-lg font-black uppercase tracking-wider drop-shadow-md ${
                 didIWin ? 'text-[#FACC15]' : 'text-[#FF1E6E]'
               }`}
             >
               {winningTeamLabel}
             </p>
-            <p className="font-mono text-xs text-zinc-300">{reasonText}</p>
+            <p className="font-mono text-xs text-zinc-300 max-w-md mx-auto">{reasonText}</p>
           </div>
         </header>
 
-        {/* Escenario central animado con marco nítido de juicio */}
-        <main className="relative z-10 flex flex-1 flex-col items-center justify-center w-full max-w-md px-4 my-2">
+        {/* Escenario central con marco holográfico */}
+        <main className="relative z-10 flex flex-1 flex-col items-center justify-center w-full max-w-md px-4 my-3">
           <div
-            className={`relative flex items-center justify-center border-2 bg-black p-1 ${
+            className={`relative flex items-center justify-center border-4 bg-zinc-950 p-2 rounded-2xl ${
               didIWin
-                ? 'border-[#00F5D4] shadow-[8px_8px_0_0_#00F5D4]'
-                : 'border-[#FF1E6E] shadow-[8px_8px_0_0_#FF1E6E]'
+                ? 'border-[#00F5D4] shadow-[0_0_35px_rgba(0,245,212,0.45),10px_10px_0_0_#FACC15]'
+                : 'border-[#FF1E6E] shadow-[0_0_35px_rgba(255,30,110,0.45),10px_10px_0_0_#52525B]'
             }`}
           >
             <canvas
               ref={canvasRef}
               width={160}
               height={160}
-              className="h-[235px] w-[235px] sm:h-[290px] sm:w-[290px] block pixelated"
+              className="h-[240px] w-[240px] sm:h-[300px] sm:w-[300px] block pixelated rounded-lg"
             />
           </div>
         </main>
 
-        {/* Controles y cinta inferior */}
-        <footer className="relative z-10 flex w-full flex-col items-center gap-2.5 pb-safe">
-          <div className="flex w-full max-w-md flex-col gap-2 px-4">
+        {/* Controles inferiores */}
+        <footer className="relative z-10 flex w-full flex-col items-center gap-3 pb-safe">
+          <div className="flex w-full max-w-md flex-col gap-2.5 px-4">
             {audioBlocked && (
               <button
                 type="button"
@@ -964,14 +936,14 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                     }
                   }
                 }}
-                className={`flex min-h-[44px] w-full items-center justify-center gap-2 border-2 px-4 py-2 font-display text-xs font-bold uppercase text-white ${
+                className={`flex min-h-[46px] w-full items-center justify-center gap-2.5 rounded-xl border-2 px-4 py-2.5 font-display text-xs font-extrabold uppercase text-white transition-transform active:scale-95 ${
                   didIWin
-                    ? 'border-[#00F5D4] bg-[#00F5D4]/15 hover:bg-[#00F5D4]/25'
-                    : 'border-[#FF1E6E] bg-[#FF1E6E]/15 hover:bg-[#FF1E6E]/25'
+                    ? 'border-[#00F5D4] bg-[#00F5D4]/25 hover:bg-[#00F5D4]/35 shadow-[0_0_15px_rgba(0,245,212,0.3)]'
+                    : 'border-[#FF1E6E] bg-[#FF1E6E]/25 hover:bg-[#FF1E6E]/35 shadow-[0_0_15px_rgba(255,30,110,0.3)]'
                 }`}
               >
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
-                <span>Activar música</span>
+                <Volume2 className="h-5 w-5 animate-bounce" aria-hidden="true" />
+                <span>Activar música y efectos</span>
               </button>
             )}
 
@@ -983,21 +955,21 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 }
                 setPhase('summary');
               }}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 border-2 border-white bg-white px-4 py-2.5 font-display text-sm font-bold uppercase tracking-wider text-black hover:bg-zinc-200"
+              className={`flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border-2 border-black bg-white px-5 py-3 font-display text-sm font-black uppercase tracking-wider text-black shadow-[4px_4px_0_0_#52525B] hover:bg-zinc-100 active:translate-y-0.5 transition-all`}
             >
-              <span>Ver marcador</span>
+              <Trophy className="h-5 w-5 text-amber-500" aria-hidden="true" />
+              <span>Ver estadísticas y marcador</span>
             </button>
           </div>
 
           <div
-            className={`w-full overflow-hidden border-t-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.22em] ${
+            className={`w-full overflow-hidden border-t-2 py-1.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.25em] ${
               didIWin
                 ? 'border-[#FACC15] bg-black text-[#FACC15]'
                 : 'border-white/30 bg-black text-zinc-400'
             }`}
           >
             <div className="dr-tape-track">
-              <span className="px-4">{tapeLabel}</span>
               <span className="px-4">{tapeLabel}</span>
               <span className="px-4">{tapeLabel}</span>
               <span className="px-4">{tapeLabel}</span>
@@ -1035,10 +1007,18 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
             <div>
               <p
                 className={`text-xs font-semibold ${
-                  didIWin ? 'text-emerald-700' : 'text-rose-600'
+                  isLateJoinSpectator
+                    ? 'text-amber-700'
+                    : didIWin
+                    ? 'text-emerald-700'
+                    : 'text-rose-600'
                 }`}
               >
-                {didIWin ? 'Victoria' : 'Derrota'}
+                {isLateJoinSpectator
+                  ? 'Modo espectador'
+                  : didIWin
+                  ? 'Victoria'
+                  : 'Derrota'}
               </p>
               <h2 className="font-display text-xl font-bold tracking-tight text-slate-900">
                 {winner === 'hiders'
@@ -1165,7 +1145,7 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                 </div>
               )}
 
-              {currentPlayerId && (
+              {currentPlayerId && !isLateJoinSpectator && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
@@ -1254,7 +1234,9 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
                             {isActivator
                               ? 'Activó Baliza'
                               : caught
-                              ? caught.byPlayerId === 'storm'
+                              ? caught.byPlayerId === 'late_join'
+                                ? 'Espectador'
+                                : caught.byPlayerId === 'storm'
                                 ? 'Tormenta'
                                 : caught.byPlayerId === 'anticheat'
                                 ? 'GPS apagado'
