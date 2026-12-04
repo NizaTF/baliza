@@ -38,7 +38,7 @@ export default defineConfig(({command}) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['icon.svg', 'favicon-32x32.png', 'apple-touch-icon.png'],
         manifest: {
           id: base,
           name: 'Baliza Hunt · Escondite GPS',

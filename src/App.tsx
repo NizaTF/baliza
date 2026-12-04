@@ -9,7 +9,7 @@ import { MatchHistoryModal } from './components/MatchHistoryModal';
 import { MatchScreen } from './components/MatchScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { PermissionsDiagnosticModal } from './components/PermissionsDiagnosticModal';
-import { PixelBalizaMark } from './components/PixelIcons';
+import { BALIZA_EMBLEM_ART } from './lib/assets';
 import { RulesEditor } from './components/RulesEditor';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ShareAppButton } from './components/ShareAppButton';
@@ -2463,7 +2463,12 @@ export default function App() {
             onClick={handleHeaderBrandClick}
             className="inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            <PixelBalizaMark className="h-6 w-6 shrink-0" />
+            <img
+              src={BALIZA_EMBLEM_ART}
+              alt="Baliza Hunt"
+              referrerPolicy="no-referrer"
+              className="h-7 w-7 rounded-lg object-cover shrink-0 shadow-xs ring-1 ring-slate-900/10"
+            />
             <span>
               Baliza{' '}
               <span className="text-emerald-600 font-extrabold">Hunt</span>
