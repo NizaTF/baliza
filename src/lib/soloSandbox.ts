@@ -62,18 +62,6 @@ export function isBotPlayerId(playerId: string): boolean {
 }
 
 export function isSecretSandboxUnlocked(): boolean {
-  if (typeof window !== 'undefined') {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('lab') === '1' || params.get('test') === '1') {
-        safeLocalSet(SECRET_UNLOCK_KEY, '1');
-        safeLocalSet(FORCE_LOCAL_KEY, '1');
-        return true;
-      }
-    } catch {
-      // Ignore URL parse error
-    }
-  }
   return safeLocalGet(SECRET_UNLOCK_KEY) === '1';
 }
 

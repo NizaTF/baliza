@@ -9,14 +9,7 @@ interface ShareAppButtonProps {
 }
 
 function getCleanAppShareUrl(): string {
-  try {
-    const url = new URL(window.location.href);
-    url.search = '';
-    url.hash = '';
-    return url.toString();
-  } catch {
-    return window.location.origin || 'https://baliza.app';
-  }
+  return 'https://nizatf.github.io/baliza/';
 }
 
 async function copyTextFallback(text: string): Promise<boolean> {

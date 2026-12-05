@@ -9,6 +9,8 @@ import { MatchHistoryModal } from './components/MatchHistoryModal';
 import { MatchScreen } from './components/MatchScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { PermissionsDiagnosticModal } from './components/PermissionsDiagnosticModal';
+import { QaModal } from './components/QaModal';
+import { WelcomeModal } from './components/WelcomeModal';
 import { BALIZA_EMBLEM_ART } from './lib/assets';
 import { RulesEditor } from './components/RulesEditor';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -173,6 +175,7 @@ export default function App() {
   const [showAchievements, setShowAchievements] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
+  const [showQa, setShowQa] = useState(false);
   const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(
     () => loadPreferences().keepScreenAwake
   );
@@ -2076,7 +2079,7 @@ export default function App() {
   };
 
   const handleAddBots = async (count: number) => {
-    if (!room) return;
+    if (!room || (!sandboxUnlocked && !isSecretSandboxUnlocked())) return;
     try {
       const nextPlayers = await addBotsToLocalRoom(room.id, count);
       setPlayers(nextPlayers);
@@ -2092,7 +2095,7 @@ export default function App() {
   };
 
   const handleRemoveBots = async () => {
-    if (!room) return;
+    if (!room || (!sandboxUnlocked && !isSecretSandboxUnlocked())) return;
     try {
       const nextPlayers = await removeBotsFromLocalRoom(room.id);
       setPlayers(nextPlayers);
@@ -2108,7 +2111,14 @@ export default function App() {
   };
 
   const handleInstantStartMatch = async () => {
-    if (!room || players.length < 2 || isStartingMatch) return;
+    if (
+      !room ||
+      players.length < 2 ||
+      isStartingMatch ||
+      (!sandboxUnlocked && !isSecretSandboxUnlocked())
+    ) {
+      return;
+    }
     unlockRetroAudio();
     setIsStartingMatch(true);
     try {
@@ -2232,6 +2242,7 @@ export default function App() {
   };
 
   const handleQuickStartSoloSandbox = async (infectionMode: boolean) => {
+    if (!sandboxUnlocked && !isSecretSandboxUnlocked()) return;
     setIsBusy(true);
     setJoinError(null);
     setGlobalNotice(null);
@@ -2348,7 +2359,7 @@ export default function App() {
   const handleSandboxUpdateMatchState = async (
     updater: (prevMatch: MatchState, baseRules: RoomRules) => MatchState
   ) => {
-    if (!room) return;
+    if (!room || (!sandboxUnlocked && !isSecretSandboxUnlocked())) return;
     try {
       await enqueueRoomMutation(room.id, async () => {
         const latest = await fetchRoomState(room.id);
@@ -2659,6 +2670,7 @@ export default function App() {
             onOpenAchievements={() => setShowAchievements(true)}
             onOpenHistory={() => setShowHistory(true)}
             onOpenDiagnostic={() => setShowDiagnostic(true)}
+            onOpenQa={() => setShowQa(true)}
           />
         ) : (
           <>
@@ -2677,6 +2689,7 @@ export default function App() {
                 onOpenAchievements={() => setShowAchievements(true)}
                 onOpenHistory={() => setShowHistory(true)}
                 onOpenDiagnostic={() => setShowDiagnostic(true)}
+                onOpenQa={() => setShowQa(true)}
               />
             )}
 
@@ -2755,6 +2768,8 @@ export default function App() {
           onClose={() => setShowDiagnostic(false)}
         />
       )}
+      {showQa && <QaModal onClose={() => setShowQa(false)} />}
+      <WelcomeModal onOpenQa={() => setShowQa(true)} />
     </div>
   );
 }

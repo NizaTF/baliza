@@ -6,12 +6,21 @@ import {
   Flag,
   Flame,
   Footprints,
+  Headphones,
   MapPin,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
   Radio,
+  RefreshCw,
   Route,
   Share2,
   Shield,
   Trophy,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { AchievementDef, recordMatchOutcome } from '../lib/achievements';
@@ -39,7 +48,9 @@ import {
   PlayerRecord,
   PlayerRole,
   StormZonePhase,
+  VoiceChannelId,
 } from '../types/game';
+import { VoiceCallSnapshot } from '../lib/voiceCall';
 import { MatchRecapMap } from './MatchRecapMap';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerCosmeticName } from './PlayerCosmeticName';
@@ -90,6 +101,19 @@ interface MatchResultOverlayProps {
   playerCosmetics?: Record<string, PlayerCosmetics>;
   achievementContext?: MatchAchievementContext;
   isDebugMode?: boolean;
+  unreadChatCount?: number;
+  onOpenChat?: () => void;
+  voiceChannel?: VoiceChannelId | null;
+  voiceSnapshot?: VoiceCallSnapshot;
+  voiceCallNotice?: string | null;
+  onDismissVoiceNotice?: () => void;
+  onJoinVoice?: () => void;
+  onJoinVoiceListenOnly?: () => void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
+  onToggleVoiceSpeaker?: () => void;
+  onUnlockVoiceAudio?: () => void;
+  onReconnectVoice?: () => void;
   onEndMatch: () => Promise<void>;
   onDismiss: () => void;
 }
@@ -119,6 +143,19 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
   playerCosmetics = {},
   achievementContext = {},
   isDebugMode = false,
+  unreadChatCount = 0,
+  onOpenChat,
+  voiceChannel = 'all',
+  voiceSnapshot,
+  voiceCallNotice = null,
+  onDismissVoiceNotice,
+  onJoinVoice,
+  onJoinVoiceListenOnly,
+  onLeaveVoice,
+  onToggleVoiceMute,
+  onToggleVoiceSpeaker,
+  onUnlockVoiceAudio,
+  onReconnectVoice,
   onEndMatch,
   onDismiss,
 }) => {
@@ -513,6 +550,245 @@ export const MatchResultOverlay: React.FC<MatchResultOverlayProps> = ({
         </div>
 
         <div className="p-5 sm:p-6 space-y-4">
+          {/* Comunicación post-partida: Llamada grupal y Chat abierto */}
+          {(onOpenChat || (voiceChannel && voiceSnapshot && onJoinVoice)) && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {voiceChannel && voiceSnapshot && onJoinVoice ? (
+                  voiceSnapshot.joined ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shrink-0">
+                        <Headphones className="h-3 w-3" aria-hidden="true" />
+                        <span>Todos</span>
+                      </span>
+                      {(() => {
+                        const connectedPeers = voiceSnapshot.peers.filter((p) => p.connected);
+                        const connectingPeers = voiceSnapshot.peers.filter((p) => !p.connected);
+                        const speakingPeers = connectedPeers.filter((p) => p.speaking);
+                        const label =
+                          voiceSnapshot.peers.length === 0
+                            ? 'Llamada activa · Esperando jugadores'
+                            : speakingPeers.length > 0
+                            ? `Hablando: ${speakingPeers[0].name}${
+                                speakingPeers.length > 1 ? ` +${speakingPeers.length - 1}` : ''
+                              }`
+                            : connectedPeers.length === 0
+                            ? 'Conectando audio...'
+                            : connectingPeers.length > 0
+                            ? `${connectedPeers.length}/${voiceSnapshot.peers.length} audio OK`
+                            : connectedPeers.length === 1
+                            ? '1 conectado'
+                            : `${connectedPeers.length} conectados`;
+                        return (
+                          <span
+                            className={`truncate text-xs font-semibold ${
+                              speakingPeers.length > 0
+                                ? 'text-emerald-700'
+                                : connectingPeers.length > 0
+                                ? 'text-amber-700'
+                                : 'text-slate-700'
+                            }`}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={voiceSnapshot.connecting}
+                      onClick={onJoinVoice}
+                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {voiceSnapshot.connecting
+                          ? 'Conectando llamada...'
+                          : 'Entrar a la llamada'}
+                      </span>
+                    </button>
+                  )
+                ) : (
+                  <span className="text-xs font-semibold text-slate-700">
+                    Sala post-partida
+                  </span>
+                )}
+
+                {onOpenChat && (
+                  <button
+                    type="button"
+                    onClick={onOpenChat}
+                    className="relative inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-xs hover:bg-slate-100 shrink-0"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span>Chat de sala</span>
+                    {unreadChatCount > 0 && (
+                      <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[10px] font-bold text-white">
+                        {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {voiceCallNotice && (
+                <button
+                  type="button"
+                  onClick={onDismissVoiceNotice}
+                  className="block w-full rounded-lg bg-slate-900 px-2.5 py-1.5 text-left text-[11px] font-medium text-white"
+                >
+                  {voiceCallNotice}
+                </button>
+              )}
+
+              {voiceSnapshot && !voiceSnapshot.joined && voiceSnapshot.error && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-800">
+                  <span>{voiceSnapshot.error}</span>
+                  {onJoinVoiceListenOnly && (
+                    <button
+                      type="button"
+                      onClick={onJoinVoiceListenOnly}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[10px] font-bold text-white hover:bg-slate-800"
+                    >
+                      <Headphones className="h-3 w-3" aria-hidden="true" />
+                      <span>Solo escuchar</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {voiceSnapshot?.joined && (
+                <>
+                  {voiceSnapshot.playbackBlocked && onUnlockVoiceAudio && (
+                    <button
+                      type="button"
+                      onClick={onUnlockVoiceAudio}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Pulsa para activar el audio</span>
+                    </button>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    {onToggleVoiceMute && (
+                      <button
+                        type="button"
+                        onClick={onToggleVoiceMute}
+                        disabled={!voiceSnapshot.hasMic}
+                        className={`flex-1 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-65 ${
+                          !voiceSnapshot.hasMic
+                            ? 'border-slate-200 bg-slate-100 text-slate-600'
+                            : voiceSnapshot.muted
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        {!voiceSnapshot.hasMic || voiceSnapshot.muted ? (
+                          <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {!voiceSnapshot.hasMic
+                            ? 'Solo escucha'
+                            : voiceSnapshot.muted
+                            ? 'Micro OFF'
+                            : 'Micro ON'}
+                        </span>
+                      </button>
+                    )}
+
+                    {onToggleVoiceSpeaker && (
+                      <button
+                        type="button"
+                        onClick={onToggleVoiceSpeaker}
+                        aria-label={
+                          voiceSnapshot.speakerMuted
+                            ? 'Activar altavoz'
+                            : 'Silenciar altavoz'
+                        }
+                        title={
+                          voiceSnapshot.speakerMuted
+                            ? 'Activar audio'
+                            : 'Silenciar audio'
+                        }
+                        className={`flex h-8 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                          voiceSnapshot.speakerMuted
+                            ? 'border-amber-300 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {voiceSnapshot.speakerMuted ? (
+                          <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+
+                    {voiceSnapshot.peers.some((p) => !p.connected) &&
+                      onReconnectVoice && (
+                        <button
+                          type="button"
+                          onClick={onReconnectVoice}
+                          aria-label="Reconectar audio"
+                          title="Reintentar conexión de audio"
+                          className="flex h-8 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+
+                    {onLeaveVoice && (
+                      <button
+                        type="button"
+                        onClick={onLeaveVoice}
+                        aria-label="Colgar llamada"
+                        title="Salir de la llamada"
+                        className="flex h-8 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-600 text-white hover:bg-rose-700"
+                      >
+                        <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  {voiceSnapshot.peers.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {voiceSnapshot.peers.map((peer) => (
+                        <span
+                          key={peer.playerId}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                            peer.speaking
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                              : !peer.connected
+                              ? 'border-amber-200 bg-amber-50 text-amber-900'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                              peer.speaking
+                                ? 'bg-emerald-500'
+                                : peer.connected
+                                ? 'bg-emerald-400'
+                                : 'bg-amber-500'
+                            }`}
+                          />
+                          <span className="max-w-[96px] truncate">{peer.name}</span>
+                          {peer.muted && (
+                            <MicOff className="h-2.5 w-2.5 text-rose-500 shrink-0" aria-hidden="true" />
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Selector Marcador / Recorridos */}
           <div
             role="tablist"

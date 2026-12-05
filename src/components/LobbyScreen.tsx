@@ -206,9 +206,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   };
 
   const getShareUrl = () => {
-    const url = new URL(window.location.href);
-    url.searchParams.set('sala', room.code);
-    return url.toString();
+    return `https://nizatf.github.io/baliza/?sala=${room.code}`;
   };
 
   const handleCopyCode = async () => {

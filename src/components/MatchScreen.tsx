@@ -417,6 +417,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   );
   const dropsCollectedBy = match?.dropsCollectedBy || {};
   const chatAllowed = !(mods?.noChat ?? false);
+  const postMatchChatAllowed = chatAllowed || Boolean(matchWinner);
   const allowTestJoystick = Boolean(
     sandboxUnlocked && (mods?.testJoystickEnabled ?? false)
   );
@@ -522,6 +523,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     sandboxUnlocked && debugRadioOverride.enabled !== null
       ? debugRadioOverride.enabled
       : radioModeEnabled;
+  const postMatchVoiceRadioEnabled = effectiveRadioModeEnabled && !matchWinner;
   const effectiveRadioAudience =
     sandboxUnlocked && debugRadioOverride.audience !== null
       ? debugRadioOverride.audience
@@ -612,11 +614,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
   useEffect(() => {
     voiceManagerRef.current?.updateRadioConfig({
-      radioModeEnabled: effectiveRadioModeEnabled,
+      radioModeEnabled: postMatchVoiceRadioEnabled,
       radioClearRangeM,
       radioMaxRangeM,
     });
-  }, [effectiveRadioModeEnabled, radioClearRangeM, radioMaxRangeM]);
+  }, [postMatchVoiceRadioEnabled, radioClearRangeM, radioMaxRangeM]);
 
   useEffect(() => {
     voiceManagerRef.current?.updatePositions(myPos, otherLocations);
@@ -7327,7 +7329,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
             <div className="pointer-events-auto absolute right-2.5 bottom-2.5 sm:right-4 sm:bottom-3.5 z-20 flex flex-col items-end gap-1.5">
               <VoiceCallWidget
                 channel={voiceChannel}
-                radioModeEnabled={effectiveRadioModeEnabled}
+                radioModeEnabled={postMatchVoiceRadioEnabled}
                 radioAudience={effectiveRadioAudience}
                 snapshot={voiceSnapshot}
                 callNotice={voiceCallNotice}
@@ -7556,7 +7558,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 )}
               </button>
 
-              {chatAllowed && (
+              {postMatchChatAllowed && (
                 <button
                   type="button"
                   onClick={() => {
@@ -9001,12 +9003,25 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
               usedVoiceCall: usedVoiceCallRef.current,
             }}
             isDebugMode={debugUsedInMatchRef.current || isDebugModeNow}
+            unreadChatCount={unreadChatCount}
+            onOpenChat={() => setShowChatDrawer(true)}
+            voiceChannel={voiceChannel}
+            voiceSnapshot={voiceSnapshot}
+            voiceCallNotice={voiceCallNotice}
+            onDismissVoiceNotice={() => setVoiceCallNotice(null)}
+            onJoinVoice={() => void handleJoinVoiceCall(false)}
+            onJoinVoiceListenOnly={() => void handleJoinVoiceCall(true)}
+            onLeaveVoice={handleLeaveVoiceCall}
+            onToggleVoiceMute={handleToggleVoiceMute}
+            onToggleVoiceSpeaker={handleToggleVoiceSpeaker}
+            onUnlockVoiceAudio={handleUnlockVoiceAudio}
+            onReconnectVoice={handleReconnectVoice}
             onEndMatch={onEndMatch}
             onDismiss={() => setResultDismissed(true)}
           />
         )}
 
-      {chatAllowed && (
+      {postMatchChatAllowed && (
         <MatchChatDrawer
           isOpen={showChatDrawer}
           onClose={() => setShowChatDrawer(false)}

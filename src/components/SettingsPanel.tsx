@@ -11,6 +11,7 @@ import {
   Footprints,
   History,
   Lock,
+  MessageCircleQuestion,
   Palette,
   SlidersHorizontal,
   Sparkles,
@@ -25,6 +26,7 @@ import {
 import { AchievementsModal } from './AchievementsModal';
 import { MatchHistoryModal } from './MatchHistoryModal';
 import { PermissionsDiagnosticModal } from './PermissionsDiagnosticModal';
+import { QaModal } from './QaModal';
 import {
   loadStatsAndAchievements,
   subscribeAchievements,
@@ -88,6 +90,7 @@ interface SettingsPanelProps {
   onOpenAchievements?: () => void;
   onOpenHistory?: () => void;
   onOpenDiagnostic?: () => void;
+  onOpenQa?: () => void;
 }
 
 const THEME_OPTIONS: Array<{ id: AppTheme; label: string; hint: string }> = [
@@ -143,6 +146,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onOpenAchievements,
   onOpenHistory,
   onOpenDiagnostic,
+  onOpenQa,
 }) => {
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
   const [settingsTab, setSettingsTab] = useState<
@@ -151,6 +155,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [localAchievementsOpen, setLocalAchievementsOpen] = useState(false);
   const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
   const [localDiagnosticOpen, setLocalDiagnosticOpen] = useState(false);
+  const [localQaOpen, setLocalQaOpen] = useState(false);
   const [cosmeticTab, setCosmeticTab] = useState<CosmeticKind>('nameEffect');
   const [platinumModalTab, setPlatinumModalTab] = useState<PlatinumTab | null>(null);
   const [showDebugModal, setShowDebugModal] = useState(false);
@@ -1166,6 +1171,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
               <button
                 type="button"
+                onClick={() => {
+                  if (onOpenQa) {
+                    onOpenQa();
+                  } else {
+                    setLocalQaOpen(true);
+                  }
+                }}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <MessageCircleQuestion className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Preguntas frecuentes (Q&A)</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => savePreferences({ ...DEFAULT_PREFERENCES })}
                 className="min-h-[38px] text-xs font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-2"
               >
@@ -1330,6 +1350,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           onClose={() => setLocalDiagnosticOpen(false)}
         />
       )}
+      {localQaOpen && <QaModal onClose={() => setLocalQaOpen(false)} />}
       {platinumModalTab && (
         <PlatinumCustomizer
           initialTab={platinumModalTab}

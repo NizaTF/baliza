@@ -15,6 +15,8 @@ const PERSISTED_KEYS = new Set<string>([
   'escondite_urbano_active_session',
   'baliza_secret_sandbox_v1',
   'baliza_force_local_db_v1',
+  'baliza_qa_entries_v1',
+  'baliza_suggestion_relay_v1',
 ]);
 
 function isPersistedKey(key: string): boolean {

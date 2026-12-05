@@ -7,6 +7,7 @@ import {
   FlaskConical,
   HelpCircle,
   History,
+  MessageCircleQuestion,
   Plus,
   QrCode,
   RotateCcw,
@@ -40,6 +41,7 @@ interface HomeScreenProps {
   onOpenAchievements?: () => void;
   onOpenHistory?: () => void;
   onOpenDiagnostic?: () => void;
+  onOpenQa?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -56,6 +58,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenAchievements,
   onOpenHistory,
   onOpenDiagnostic,
+  onOpenQa,
 }) => {
   const [roomCode, setRoomCode] = useState(initialJoinCode);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -446,7 +449,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
 
           {/* Accesos rápidos compactos en móvil (siempre a mano sin scrollear) */}
-          <div className="grid grid-cols-3 gap-2 border-t border-slate-100 pt-3 lg:hidden">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-slate-100 pt-3 lg:hidden">
             {onOpenHistory && (
               <button
                 type="button"
@@ -475,6 +478,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <Stethoscope className="h-4 w-4 text-sky-600 shrink-0" aria-hidden="true" />
                 <span>Permisos</span>
+              </button>
+            )}
+            {onOpenQa && (
+              <button
+                type="button"
+                onClick={onOpenQa}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <MessageCircleQuestion className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                <span>Q&A</span>
               </button>
             )}
           </div>
@@ -565,6 +578,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <Stethoscope className="h-4 w-4 text-sky-600" aria-hidden="true" />
                 <span>Permisos</span>
+              </button>
+            )}
+            {onOpenQa && (
+              <button
+                type="button"
+                onClick={onOpenQa}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <MessageCircleQuestion className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <span>Q&A</span>
               </button>
             )}
           </div>

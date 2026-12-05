@@ -53,6 +53,13 @@ const QUICK_PHRASES_SPECTATOR = [
   'Viendo la partida desde fuera',
 ];
 
+const QUICK_PHRASES_POST_MATCH = [
+  '¡Buena partida!',
+  '¡Casi me pillas!',
+  '¡Jugamos otra!',
+  '¿Dónde estabas escondido?',
+];
+
 export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
   isOpen,
   onClose,
@@ -97,12 +104,16 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
   }, [roomId, isSandboxLocal]);
 
   useEffect(() => {
+    if (matchEnded) {
+      setChannel('all');
+      return;
+    }
     if (chatRules.lockedToSpectatorsOnly) {
       setChannel('spectators');
     } else if (channel === 'spectators') {
       setChannel('all');
     }
-  }, [chatRules.lockedToSpectatorsOnly, channel]);
+  }, [matchEnded, chatRules.lockedToSpectatorsOnly, channel]);
 
   const visibleMessages = useMemo(() => {
     return messages.filter((msg) =>
@@ -179,7 +190,9 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const quickPhrases = chatRules.lockedToSpectatorsOnly
+  const quickPhrases = matchEnded
+    ? QUICK_PHRASES_POST_MATCH
+    : chatRules.lockedToSpectatorsOnly
     ? QUICK_PHRASES_SPECTATOR
     : myRole === 'seeker'
     ? QUICK_PHRASES_SEEKER
@@ -190,7 +203,7 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Chat de partida"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/55 p-0 sm:p-4 backdrop-blur-xs"
     >
       <div className="flex h-[78dvh] sm:h-[560px] w-full max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white shadow-xl">
         {/* Cabecera */}
@@ -201,7 +214,7 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
-                Chat en partida
+                {matchEnded ? 'Chat post-partida' : 'Chat en partida'}
               </h2>
               <p className="text-[11px] text-slate-500 truncate">
                 Sala {roomCode} ·{' '}
@@ -222,7 +235,17 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
 
         {/* Selector de canal o aislamiento anti-trampas para espectadores */}
         <div className="border-b border-slate-100 px-4 py-2 shrink-0">
-          {chatRules.lockedToSpectatorsOnly ? (
+          {matchEnded ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-950">
+              <span className="flex items-center gap-1.5">
+                <MessageSquare className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                <span>Chat abierto · Toda la sala</span>
+              </span>
+              <span className="text-[10px] font-medium text-emerald-800">
+                Todos os leéis aquí
+              </span>
+            </div>
+          ) : chatRules.lockedToSpectatorsOnly ? (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
               <span className="flex items-center gap-1.5">
                 <Shield className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
@@ -369,7 +392,9 @@ export const MatchChatDrawer: React.FC<MatchChatDrawerProps> = ({
               value={text}
               maxLength={CHAT_TEXT_MAX_LENGTH}
               placeholder={
-                chatRules.lockedToSpectatorsOnly
+                matchEnded
+                  ? 'Habla con toda la sala...'
+                  : chatRules.lockedToSpectatorsOnly
                   ? 'Habla solo con otros espectadores...'
                   : channel === 'team'
                   ? 'Mensaje privado a tu bando...'
