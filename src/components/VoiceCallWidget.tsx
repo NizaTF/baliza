@@ -36,13 +36,18 @@ interface VoiceCallWidgetProps {
 function getChannelBadge(
   channel: VoiceChannelId,
   radioModeEnabled: boolean,
-  radioAudience: RadioAudience
+  _radioAudience: RadioAudience
 ): { label: string; toneClass: string } {
-  if (channel === 'all' || (radioModeEnabled && radioAudience === 'all')) {
-    return {
-      label: 'Radio · Todos',
-      toneClass: 'bg-amber-500 text-slate-950',
-    };
+  if (channel === 'all') {
+    return radioModeEnabled
+      ? {
+          label: 'Radio · Todos',
+          toneClass: 'bg-amber-500 text-slate-950',
+        }
+      : {
+          label: 'Todos',
+          toneClass: 'bg-emerald-600 text-white',
+        };
   }
   if (channel === 'seekers') {
     return {
@@ -183,12 +188,12 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
           aria-label={
             radioModeEnabled
               ? 'Conectar radio de voz'
-              : 'Unirse a la llamada de equipo'
+              : 'Unirse a la llamada grupal'
           }
           title={
             radioModeEnabled
               ? 'Conectar a frecuencia de radio'
-              : 'Llamada de equipo'
+              : 'Llamada grupal con toda la sala'
           }
           className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold shadow-md transition-colors disabled:opacity-60 ${
             radioModeEnabled
@@ -205,9 +210,7 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
             {snapshot.connecting
               ? 'Conectando...'
               : radioModeEnabled
-              ? radioAudience === 'all'
-                ? 'Radio global'
-                : 'Radio equipo'
+              ? 'Radio grupal'
               : 'Llamada'}
           </span>
         </button>

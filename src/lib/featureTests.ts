@@ -1756,7 +1756,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
 
   await runCase(
     'voice_call_and_radio',
-    'Llamada por equipos, transición al pillar y Modo Radio por distancia',
+    'Llamada grupal unificada para toda la sala y Modo Radio por distancia',
     async () => {
       assertCondition(
         resolveVoiceChannel({
@@ -1765,21 +1765,21 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           isSpectator: false,
           radioModeEnabled: false,
           radioAudience: 'team',
-        }) === 'hiders' &&
+        }) === 'all' &&
           resolveVoiceChannel({
             myRole: 'seeker',
             isEliminated: false,
             isSpectator: false,
             radioModeEnabled: false,
             radioAudience: 'team',
-          }) === 'seekers' &&
+          }) === 'all' &&
           resolveVoiceChannel({
             myRole: 'hider',
             isEliminated: true,
             isSpectator: true,
             radioModeEnabled: true,
             radioAudience: 'all',
-          }) === null &&
+          }) === 'all' &&
           resolveVoiceChannel({
             myRole: 'hider',
             isEliminated: false,
@@ -1787,7 +1787,7 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
             radioModeEnabled: true,
             radioAudience: 'all',
           }) === 'all',
-        'El canal de voz debe separar equipos, desaparecer al ser eliminado/espectador y soportar Radio global.'
+        'Todos los jugadores (fugitivos, buscadores, eliminados y espectadores) deben compartir la misma llamada (canal all).'
       );
 
       const nearSignal = computeRadioSignalQuality(20, 45, 240);
@@ -1818,9 +1818,9 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
           latestSnap = s;
         },
       });
-      const joined = await mgr.join('hiders', { allowNoMic: true });
+      const joined = await mgr.join('all', { allowNoMic: true });
       mgr.setSimulatedPeers([
-        { playerId: 'bot_1', name: 'Bot Alpha', role: 'hider', channel: 'hiders' },
+        { playerId: 'bot_1', name: 'Bot Alpha', role: 'hider', channel: 'all' },
       ]);
       mgr.updatePositions(
         { lat: VALENCIA_CENTER.lat, lng: VALENCIA_CENTER.lng },

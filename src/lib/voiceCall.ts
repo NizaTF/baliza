@@ -70,20 +70,14 @@ export interface VoiceCallSnapshot {
   peers: VoicePeerState[];
 }
 
-export function resolveVoiceChannel(params: {
+export function resolveVoiceChannel(_params: {
   myRole: PlayerRole;
   isEliminated: boolean;
   isSpectator: boolean;
   radioModeEnabled: boolean;
   radioAudience?: RadioAudience;
 }): VoiceChannelId | null {
-  if (params.isEliminated || params.isSpectator) {
-    return null;
-  }
-  if (params.radioModeEnabled && params.radioAudience === 'all') {
-    return 'all';
-  }
-  return params.myRole === 'seeker' ? 'seekers' : 'hiders';
+  return 'all';
 }
 
 export function computeRadioSignalQuality(

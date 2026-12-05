@@ -44,11 +44,7 @@ export const RulesSummary: React.FC<RulesSummaryProps> = ({
     if (m?.redLightGreenLightEnabled) labels.push('🚦 Luz Verde/Roja');
     if (m?.supplyDropsEnabled) labels.push('📦 Drops');
     if (m?.radioModeEnabled) {
-      labels.push(
-        (m.radioAudience ?? 'team') === 'all'
-          ? '📻 Radio (Todos)'
-          : '📻 Radio (Equipos)'
-      );
+      labels.push('📻 Radio (Todos)');
     }
     if (m?.panicEndgameEnabled) labels.push('⚡ Recta final');
     if (sandboxUnlocked && (m?.testJoystickEnabled ?? false)) {

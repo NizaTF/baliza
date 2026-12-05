@@ -101,7 +101,6 @@ import {
   playSupplyDropSound,
   playThermalTick,
   playUndoEliminationChime,
-  playVoiceAllyCaughtSound,
   playVoiceCallJoinSound,
   playVoiceCallLeaveSound,
   playZonePhaseChangeSound,
@@ -623,33 +622,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     voiceManagerRef.current?.updatePositions(myPos, otherLocations);
   }, [myPos, otherLocations]);
 
-  // Sincronizar cambio de canal y bots vivos en llamada (siempre actualizando canal antes de peers)
+  // Sincronizar canal unificado ('all') y bots vivos en llamada
   useEffect(() => {
     const manager = voiceManagerRef.current;
     if (!manager) return;
 
-    const prevChannel = prevVoiceChannelRef.current;
-    const wasJoined = voiceJoinedRef.current;
     manager.updateChannel(voiceChannel);
-
-    if (prevChannel !== voiceChannel) {
-      if (voiceChannel === null && prevChannel !== null) {
-        if (wasJoined) {
-          playVoiceAllyCaughtSound(false);
-        }
-        showVoiceNotice('📞 Has sido pillado: sales de la llamada de equipo.');
-      } else if (prevChannel === 'hiders' && voiceChannel === 'seekers') {
-        if (wasJoined) {
-          playVoiceAllyCaughtSound(true);
-        }
-        showVoiceNotice(
-          wasJoined
-            ? '📞 Sales de Fugitivos y te unes a la llamada de Buscadores.'
-            : '📞 Ahora perteneces al canal de Buscadores.'
-        );
-      }
-      prevVoiceChannelRef.current = voiceChannel;
-    }
+    prevVoiceChannelRef.current = voiceChannel;
 
     if (!canRunBotVoice || matchWinner || !voiceChannel) {
       manager.setSimulatedPeers([]);
@@ -659,20 +638,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     players.forEach((p) => {
       if (!isBotPlayerId(p.id) || caughtMap[p.id]) return;
       const role: PlayerRole = match?.roles?.[p.id] ?? 'hider';
-      const botChannel: VoiceChannelId =
-        effectiveRadioModeEnabled && effectiveRadioAudience === 'all'
-          ? 'all'
-          : role === 'seeker'
-          ? 'seekers'
-          : 'hiders';
-      if (botChannel === voiceChannel) {
-        simList.push({
-          playerId: p.id,
-          name: p.name,
-          role,
-          channel: botChannel,
-        });
-      }
+      simList.push({
+        playerId: p.id,
+        name: p.name,
+        role,
+        channel: 'all',
+      });
     });
     manager.setSimulatedPeers(simList);
   }, [
@@ -682,8 +653,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     players,
     match?.roles,
     caughtMap,
-    effectiveRadioModeEnabled,
-    effectiveRadioAudience,
   ]);
 
   // Charla de voz automática de los bots al entrar a la llamada y de forma periódica
@@ -1304,33 +1273,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         playGlobalEliminationAlert();
       }
 
-      if (voiceJoinedRef.current) {
-        const allyDroppedId = newlyCaught.find((id) => {
-          if (id === currentPlayerId) return false;
-          if (caughtMap[id]?.byPlayerId === 'late_join') return false;
-          if (voiceChannel === 'all') return true;
-          const tRole = match?.roles?.[id] ?? 'hider';
-          return (
-            (voiceChannel === 'hiders' && tRole === 'hider') ||
-            (voiceChannel === 'seekers' && tRole === 'seeker')
-          );
-        });
-        if (allyDroppedId) {
-          const allyName =
-            players.find((p) => p.id === allyDroppedId)?.name || 'Un compañero';
-          window.setTimeout(() => {
-            playVoiceAllyCaughtSound(false);
-          }, 160);
-          showVoiceNotice(`📞 ${allyName} fue pillado y salió de la llamada.`);
-        }
-      }
-
       const timeout = window.setTimeout(() => {
         setCaptureToast(null);
       }, 5000);
       return () => window.clearTimeout(timeout);
     }
-  }, [caughtMap, players, currentPlayerId, voiceChannel, match?.roles]);
+  }, [caughtMap, players, currentPlayerId]);
 
   const myInfectedAt = myInfectedRecord?.at ?? null;
 
@@ -1385,14 +1333,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
       if (!selfInfected) {
         playGlobalInfectionAlert();
-        if (voiceJoinedRef.current && voiceChannel === 'hiders') {
-          window.setTimeout(() => {
-            playVoiceAllyCaughtSound(false);
-          }, 160);
-          showVoiceNotice(
-            `📞 ${targetName} fue infectado: salió de Fugitivos y pasó a Buscadores.`
-          );
-        }
       } else if (!myInfectedAt) {
         playInfectionAlert(true);
       }
@@ -1410,7 +1350,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       }, 5000);
       return () => window.clearTimeout(timeout);
     }
-  }, [infectedMap, players, currentPlayerId, myInfectedAt, voiceChannel]);
+  }, [infectedMap, players, currentPlayerId, myInfectedAt]);
 
   const applyFilteredGpsFix = (
     lat: number,
@@ -5784,35 +5724,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       return;
     }
 
-    let targetChannel: VoiceChannelId = voiceChannel;
-    let nextRadioEnabled = effectiveRadioModeEnabled;
-    let botsForChannel = aliveBots.filter((p) => {
-      const role: PlayerRole = match?.roles?.[p.id] ?? 'hider';
-      const botCh: VoiceChannelId =
-        targetChannel === 'all'
-          ? 'all'
-          : role === 'seeker'
-          ? 'seekers'
-          : 'hiders';
-      return botCh === targetChannel;
-    });
-
-    // Si estás solo en tu bando (ej. eres el único Buscador contra bots Fugitivos), cambia a Radio: Todos para que puedan hablar contigo al instante
-    if (botsForChannel.length === 0) {
-      nextRadioEnabled = true;
-      targetChannel = 'all';
-      setDebugRadioOverride({ enabled: true, audience: 'all' });
-      manager.updateRadioConfig({
-        radioModeEnabled: true,
-        radioClearRangeM,
-        radioMaxRangeM,
-      });
-      manager.updateChannel('all');
-      botsForChannel = aliveBots;
-    }
+    const targetChannel: VoiceChannelId = voiceChannel || 'all';
+    const nextRadioEnabled = effectiveRadioModeEnabled;
 
     manager.setSimulatedPeers(
-      botsForChannel.map((p) => ({
+      aliveBots.map((p) => ({
         playerId: p.id,
         name: p.name,
         role: match?.roles?.[p.id] ?? 'hider',
@@ -8735,27 +8651,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      setDebugRadioOverride((prev) => ({
-                        ...prev,
-                        enabled: true,
-                        audience:
-                          effectiveRadioAudience === 'all' ? 'team' : 'all',
-                      }))
-                    }
-                    className={`min-h-[36px] rounded-xl border px-3 py-2 font-semibold ${
-                      effectiveRadioModeEnabled && effectiveRadioAudience === 'all'
-                        ? 'border-amber-200 bg-amber-50 text-amber-900'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    {effectiveRadioAudience === 'all'
-                      ? '🌐 Radio: Todos'
-                      : '🛡️ Radio: Equipos'}
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => void handleDebugTriggerBotSpeech()}
                     className="min-h-[36px] rounded-xl bg-emerald-600 px-3 py-2 font-bold text-white hover:bg-emerald-700"
                   >
@@ -8810,7 +8705,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                       }}
                       className="col-span-2 min-h-[36px] rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-900 hover:bg-rose-100"
                     >
-                      💀 Eliminar bot buscador (probar corte de llamada)
+                      💀 Eliminar bot buscador
                     </button>
                   )}
                 </div>
