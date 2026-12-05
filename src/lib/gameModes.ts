@@ -101,7 +101,7 @@ export function computeDropSpawnPoint(params: {
   existingDrops?: Array<{ lat: number; lng: number }>;
 }): { lat: number; lng: number } {
   const { streetGraph, safeCenter, safeRadiusM, existingDrops = [] } = params;
-  const targetMaxR = Math.max(18, Math.min(safeRadiusM * 0.8, safeRadiusM - 12));
+  const targetMaxR = Math.max(16, Math.min(safeRadiusM * 0.72, safeRadiusM - 15));
 
   const graphMatchesZone =
     streetGraph &&

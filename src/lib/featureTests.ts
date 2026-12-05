@@ -106,6 +106,7 @@ import {
   resolveVoiceChannel,
   VoiceCallManager,
   VoiceCallSnapshot,
+  VoiceSignalMessage,
 } from './voiceCall';
 import {
   computeModifierCountdowns,
@@ -1850,7 +1851,185 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
         'VoiceCallManager debe permitir escucha sin micro, listar bots simulados, emitir frase activa y degradar su voz según distancia.'
       );
 
-      return 'Canales de llamada, corte/cambio de bando, bots de voz debug y curva de señal radio OK.';
+      // Verificar handshake asimétrico (z_first entra primero, a_second entra después y recibe 'state' antes de 'hello')
+      const prevRtc = (globalThis as Record<string, unknown>).RTCPeerConnection;
+      const prevSdp = (globalThis as Record<string, unknown>).RTCSessionDescription;
+      const createdPcs: Array<{
+        connectionState: string;
+        iceConnectionState: string;
+        onconnectionstatechange: (() => void) | null;
+      }> = [];
+      const capturedSignals: VoiceSignalMessage[] = [];
+      const busSubscribers = new Set<(msg: VoiceSignalMessage) => void>();
+      const busFactory = (
+        _roomId: string,
+        onMsg: (msg: VoiceSignalMessage) => void,
+        onSub?: () => void
+      ) => {
+        busSubscribers.add(onMsg);
+        onSub?.();
+        return {
+          send: (msg: VoiceSignalMessage) => {
+            capturedSignals.push(msg);
+            for (const sub of Array.from(busSubscribers)) {
+              if (sub !== onMsg) {
+                sub(msg);
+              }
+            }
+          },
+          unsubscribe: () => {
+            busSubscribers.delete(onMsg);
+          },
+        };
+      };
+
+      class FakeSdp {
+        public type: RTCSdpType;
+        public sdp: string;
+        constructor(init: RTCSessionDescriptionInit) {
+          this.type = (init.type || 'offer') as RTCSdpType;
+          this.sdp = init.sdp || 'v=0';
+        }
+        toJSON(): RTCSessionDescriptionInit {
+          return { type: this.type, sdp: this.sdp };
+        }
+      }
+
+      class FakeRtc {
+        public signalingState: RTCSignalingState = 'stable';
+        public connectionState: RTCPeerConnectionState = 'new';
+        public iceConnectionState: RTCIceConnectionState = 'new';
+        public localDescription: FakeSdp | null = null;
+        public remoteDescription: FakeSdp | null = null;
+        public onicecandidate: ((ev: { candidate: null }) => void) | null = null;
+        public onconnectionstatechange: (() => void) | null = null;
+        public oniceconnectionstatechange: (() => void) | null = null;
+        public ontrack: ((ev: unknown) => void) | null = null;
+        public transceiversAdded = 0;
+
+        constructor() {
+          createdPcs.push(this);
+        }
+        addTransceiver() {
+          this.transceiversAdded += 1;
+          return {};
+        }
+        addTrack() {
+          return {};
+        }
+        async createOffer() {
+          return { type: 'offer' as RTCSdpType, sdp: 'v=0-offer' };
+        }
+        async createAnswer() {
+          return { type: 'answer' as RTCSdpType, sdp: 'v=0-answer' };
+        }
+        async setLocalDescription(desc: RTCSessionDescriptionInit) {
+          if (desc.type === 'rollback') {
+            this.signalingState = 'stable';
+            this.localDescription = null;
+            return;
+          }
+          this.localDescription = new FakeSdp(desc);
+          this.signalingState =
+            desc.type === 'offer' ? 'have-local-offer' : 'stable';
+        }
+        async setRemoteDescription(desc: RTCSessionDescriptionInit) {
+          this.remoteDescription = new FakeSdp(desc);
+          this.signalingState =
+            desc.type === 'offer' ? 'have-remote-offer' : 'stable';
+        }
+        async addIceCandidate() {
+          // noop
+        }
+        close() {
+          this.connectionState = 'closed';
+        }
+      }
+
+      try {
+        (globalThis as Record<string, unknown>).RTCPeerConnection = FakeRtc;
+        (globalThis as Record<string, unknown>).RTCSessionDescription = FakeSdp;
+
+        let snapZ: VoiceCallSnapshot | null = null;
+        let snapA: VoiceCallSnapshot | null = null;
+
+        const mgrZ = new VoiceCallManager({
+          roomId: 'room_handshake',
+          playerId: 'z_first',
+          playerName: 'Zeta',
+          radioModeEnabled: false,
+          radioClearRangeM: 45,
+          radioMaxRangeM: 240,
+          onSnapshot: (s) => {
+            snapZ = s;
+          },
+          signalingFactory: busFactory,
+        });
+        const mgrA = new VoiceCallManager({
+          roomId: 'room_handshake',
+          playerId: 'a_second',
+          playerName: 'Alfa',
+          radioModeEnabled: false,
+          radioClearRangeM: 45,
+          radioMaxRangeM: 240,
+          onSnapshot: (s) => {
+            snapA = s;
+          },
+          signalingFactory: busFactory,
+        });
+
+        await mgrZ.join('hiders', { allowNoMic: true });
+        await mgrA.join('hiders', { allowNoMic: true });
+        await new Promise((r) => setTimeout(r, 25));
+
+        const offered = capturedSignals.some(
+          (m) => m.type === 'offer' && m.fromId === 'a_second' && m.toId === 'z_first'
+        );
+        const answered = capturedSignals.some(
+          (m) => m.type === 'answer' && m.fromId === 'z_first' && m.toId === 'a_second'
+        );
+
+        // Simular que Zeta reporta speaking=true por señalización ANTES de conectar WebRTC:
+        // speaking NO debe activarse hasta que connectionState === 'connected'
+        for (const sub of busSubscribers) {
+          sub({
+            type: 'state',
+            fromId: 'z_first',
+            fromName: 'Zeta',
+            channel: 'hiders',
+            muted: false,
+            speaking: true,
+          });
+        }
+        const aSnapBeforeConn = snapA as VoiceCallSnapshot | null;
+        const zPeerBefore = aSnapBeforeConn?.peers.find((p) => p.playerId === 'z_first');
+
+        // Ahora simular que la conexión WebRTC se establece
+        for (const pc of createdPcs) {
+          pc.connectionState = 'connected';
+          pc.iceConnectionState = 'connected';
+          pc.onconnectionstatechange?.();
+        }
+        const aSnapAfterConn = snapA as VoiceCallSnapshot | null;
+        const zPeerAfter = aSnapAfterConn?.peers.find((p) => p.playerId === 'z_first');
+
+        mgrA.destroy();
+        mgrZ.destroy();
+
+        assertCondition(
+          offered &&
+            answered &&
+            Boolean(snapZ) &&
+            Boolean(zPeerBefore && !zPeerBefore.connected && !zPeerBefore.speaking && zPeerBefore.signalSpeaking) &&
+            Boolean(zPeerAfter && zPeerAfter.connected && zPeerAfter.speaking),
+          'El handshake asimétrico (primero ID mayor, segundo ID menor) debe completar offer/answer y no mostrar hablando hasta conectar audio.'
+        );
+      } finally {
+        (globalThis as Record<string, unknown>).RTCPeerConnection = prevRtc;
+        (globalThis as Record<string, unknown>).RTCSessionDescription = prevSdp;
+      }
+
+      return 'Canales de llamada, handshake simétrico, bots de voz debug y curva de señal radio OK.';
     }
   );
 
@@ -2826,6 +3005,85 @@ export async function runAllBalizaFeatureTests(): Promise<FeatureTestSuiteReport
       );
 
       return 'Luz Verde/Roja sincronizada, congelación de fugitivos y drops en calles accesibles OK.';
+    }
+  );
+
+  await runCase(
+    'audit_fixes_regression',
+    'Drops tácticos, margen seguro y cargas por bot',
+    async () => {
+      // 1. Recompensa táctica por defecto y en preset
+      const dropsPreset = BUILT_IN_PRESETS.find(
+        (p) => p.id === 'builtin_supply_drops'
+      );
+      assertCondition(
+        DEFAULT_RULES.modifiers.dropRewardKind === 'tactical_boost' &&
+          dropsPreset?.rules.modifiers.dropRewardKind === 'tactical_boost',
+        'Los drops deben ofrecer por defecto recompensa táctica real.'
+      );
+
+      // 2. Drops generados con margen interior respecto al borde de la tormenta
+      for (let i = 0; i < 8; i++) {
+        const pt = computeDropSpawnPoint({
+          safeCenter: VALENCIA_CENTER,
+          safeRadiusM: 200,
+        });
+        const dist = distanceMeters(
+          VALENCIA_CENTER.lat,
+          VALENCIA_CENTER.lng,
+          pt.lat,
+          pt.lng
+        );
+        assertCondition(
+          dist <= 148,
+          `El drop #${i + 1} (${Math.round(dist)}m) debe quedar holgado dentro de una zona de 200m.`
+        );
+      }
+
+      // 3. Cargas extra por bot independientes de las cargas del humano
+      const botA = {
+        id: 'bot_solo_drop_a',
+        room_id: 'r1',
+        name: 'BotA',
+        emoji: '🤖',
+        color: '#2563EB',
+        is_host: false,
+        joined_at: new Date().toISOString(),
+      };
+      const botB = {
+        ...botA,
+        id: 'bot_solo_drop_b',
+        name: 'BotB',
+      };
+      const onlyBotBPicked = pickBotAbilityAction({
+        players: [botA, botB],
+        roles: { [botA.id]: 'hider', [botB.id]: 'hider' },
+        caughtMap: {},
+        abilityUses: { [botA.id]: 2, [botB.id]: 2 },
+        abilitiesMax: 4, // p.ej. humano recogió 2 drops
+        abilitiesBaseMax: 2,
+        dropBonusChargesBy: { [botB.id]: 1 },
+      });
+      assertCondition(
+        onlyBotBPicked?.botId === botB.id,
+        'Solo el bot que recogió un drop (+1) debe tener una 3ª carga disponible.'
+      );
+
+      const nobodyLeft = pickBotAbilityAction({
+        players: [botA, botB],
+        roles: { [botA.id]: 'hider', [botB.id]: 'hider' },
+        caughtMap: {},
+        abilityUses: { [botA.id]: 2, [botB.id]: 3 },
+        abilitiesMax: 4,
+        abilitiesBaseMax: 2,
+        dropBonusChargesBy: { [botB.id]: 1 },
+      });
+      assertCondition(
+        nobodyLeft === null,
+        'Tras agotar su carga extra, el bot no debe recibir cargas fantasma del humano.'
+      );
+
+      return 'Recompensa táctica en drops, margen de spawn interior y cargas por bot verificados.';
     }
   );
 

@@ -84,7 +84,13 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined' || isForceLocalSandboxEnabled()) return;
+  if (
+    typeof window === 'undefined' ||
+    isForceLocalSandboxEnabled() ||
+    !auth.currentUser
+  ) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {

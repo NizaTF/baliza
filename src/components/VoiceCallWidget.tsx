@@ -8,6 +8,7 @@ import {
   Phone,
   PhoneOff,
   Radio,
+  RefreshCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -22,11 +23,14 @@ interface VoiceCallWidgetProps {
   callNotice: string | null;
   onDismissNotice: () => void;
   onJoin: () => void;
+  onJoinListenOnly?: () => void;
   onLeave: () => void;
   onToggleMute: () => void;
   onToggleSpeaker: () => void;
   onTogglePttMode: () => void;
   onPttChange: (active: boolean) => void;
+  onUnlockAudio?: () => void;
+  onReconnect?: () => void;
 }
 
 function getChannelBadge(
@@ -89,11 +93,14 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
   callNotice,
   onDismissNotice,
   onJoin,
+  onJoinListenOnly,
   onLeave,
   onToggleMute,
   onToggleSpeaker,
   onTogglePttMode,
   onPttChange,
+  onUnlockAudio,
+  onReconnect,
 }) => {
   const [expanded, setExpanded] = useState(false);
 
@@ -106,9 +113,35 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
     ? getChannelBadge(channel, radioModeEnabled, radioAudience)
     : null;
 
+  const connectedPeers = snapshot.peers.filter((p) => p.connected);
+  const connectingPeers = snapshot.peers.filter((p) => !p.connected);
+  const speakingPeers = connectedPeers.filter((p) => p.speaking);
+  const pendingSpeakingPeers = connectingPeers.filter((p) => p.signalSpeaking);
+
   const activeSpeakerCount =
-    snapshot.peers.filter((p) => p.speaking).length +
-    (snapshot.localSpeaking ? 1 : 0);
+    speakingPeers.length + (snapshot.localSpeaking ? 1 : 0);
+
+  let headerSummary = 'Esperando equipo...';
+  if (snapshot.peers.length > 0) {
+    if (speakingPeers.length > 0) {
+      const first = speakingPeers[0].name;
+      headerSummary =
+        speakingPeers.length > 1
+          ? `🎙️ ${first} +${speakingPeers.length - 1}`
+          : `🎙️ ${first}`;
+    } else if (pendingSpeakingPeers.length > 0) {
+      headerSummary = `Conectando con ${pendingSpeakingPeers[0].name}...`;
+    } else if (connectedPeers.length === 0) {
+      headerSummary = 'Conectando audio...';
+    } else if (connectingPeers.length > 0) {
+      headerSummary = `${connectedPeers.length}/${snapshot.peers.length} audio OK`;
+    } else {
+      headerSummary =
+        connectedPeers.length === 1
+          ? '1 conectado'
+          : `${connectedPeers.length} conectados`;
+    }
+  }
 
   return (
     <div className="flex flex-col items-end gap-1.5">
@@ -117,19 +150,29 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
           type="button"
           onClick={onDismissNotice}
           role="status"
-          className="max-w-[230px] rounded-xl bg-slate-900/95 px-2.5 py-1.5 text-right text-[11px] font-semibold text-white shadow-lg backdrop-blur-xs"
+          className="max-w-[240px] rounded-xl bg-slate-900/95 px-2.5 py-1.5 text-right text-[11px] font-semibold text-white shadow-lg backdrop-blur-xs"
         >
           {callNotice}
         </button>
       )}
 
       {channel && !snapshot.joined && snapshot.error && (
-        <p
+        <div
           role="alert"
-          className="max-w-[230px] rounded-xl border border-rose-200 bg-rose-50/95 px-2.5 py-1.5 text-right text-[11px] font-medium text-rose-700 shadow-md"
+          className="max-w-[240px] rounded-xl border border-rose-200 bg-rose-50/95 p-2 text-right text-[11px] font-medium text-rose-800 shadow-md space-y-1.5"
         >
-          {snapshot.error}
-        </p>
+          <p>{snapshot.error}</p>
+          {onJoinListenOnly && (
+            <button
+              type="button"
+              onClick={onJoinListenOnly}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[10px] font-bold text-white hover:bg-slate-800"
+            >
+              <Headphones className="h-3 w-3" aria-hidden="true" />
+              <span>Entrar solo a escuchar</span>
+            </button>
+          )}
+        </div>
       )}
 
       {channel && !snapshot.joined && (
@@ -171,7 +214,18 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
       )}
 
       {channel && snapshot.joined && badge && (
-        <div className="w-56 sm:w-64 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-xl backdrop-blur-md space-y-2">
+        <div className="w-60 sm:w-68 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-xl backdrop-blur-md space-y-2">
+          {snapshot.playbackBlocked && onUnlockAudio && (
+            <button
+              type="button"
+              onClick={onUnlockAudio}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 shadow-xs hover:bg-amber-400 animate-pulse"
+            >
+              <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Pulsa para activar el audio</span>
+            </button>
+          )}
+
           <div className="flex items-center justify-between gap-1.5">
             <button
               type="button"
@@ -188,18 +242,40 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
                 )}
                 <span>{badge.label}</span>
               </span>
-              <span className="truncate font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
-                {snapshot.peers.length + 1} en línea
+              <span
+                className={`truncate text-[10px] font-semibold tabular-nums ${
+                  speakingPeers.length > 0
+                    ? 'text-emerald-700'
+                    : connectingPeers.length > 0
+                    ? 'text-amber-700'
+                    : 'text-slate-500'
+                }`}
+              >
+                {headerSummary}
               </span>
-              {activeSpeakerCount > 0 && (
+              {activeSpeakerCount > 0 ? (
                 <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              )}
+              ) : connectingPeers.length > 0 ? (
+                <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+              ) : null}
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0 ml-auto" />
               ) : (
                 <ChevronUp className="h-3.5 w-3.5 text-slate-400 shrink-0 ml-auto" />
               )}
             </button>
+
+            {connectingPeers.length > 0 && onReconnect && (
+              <button
+                type="button"
+                onClick={onReconnect}
+                aria-label="Reconectar audio"
+                title="Reintentar conexión de audio"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -226,7 +302,7 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
           )}
 
           {expanded && (
-            <div className="max-h-36 overflow-y-auto space-y-1 border-t border-slate-100 pt-1.5 text-[11px]">
+            <div className="max-h-40 overflow-y-auto space-y-1 border-t border-slate-100 pt-1.5 text-[11px]">
               <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1">
                 <span className="font-semibold text-slate-800 truncate">
                   Tú {snapshot.localSpeaking ? '🎙️' : ''}
@@ -237,7 +313,7 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
                     : snapshot.muted
                     ? 'Silenciado'
                     : radioModeEnabled && snapshot.pttMode && !snapshot.pttActive
-                    ? 'En espera (PTT)'
+                    ? 'Pulsa para hablar (PTT)'
                     : 'Transmitiendo'}
                 </span>
               </div>
@@ -253,6 +329,8 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
                     className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 ${
                       peer.speaking
                         ? 'bg-emerald-50 text-emerald-950'
+                        : !peer.connected
+                        ? 'bg-amber-50/80 text-amber-950'
                         : 'bg-slate-50/70 text-slate-700'
                     }`}
                   >
@@ -262,16 +340,31 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
                           peer.speaking
                             ? 'bg-emerald-500'
                             : peer.connected
-                            ? 'bg-slate-400'
-                            : 'bg-amber-400'
+                            ? 'bg-emerald-400'
+                            : 'bg-amber-500 animate-pulse'
                         }`}
                       />
-                      <span className="truncate font-semibold">
-                        {peer.isSimulated ? `🤖 ${peer.name}` : peer.name}
-                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold leading-tight">
+                          {peer.isSimulated ? `🤖 ${peer.name}` : peer.name}
+                        </p>
+                        <p className="text-[9px] leading-tight text-slate-500">
+                          {!peer.connected
+                            ? peer.signalSpeaking
+                              ? 'Hablando (conectando audio...)'
+                              : 'Conectando audio...'
+                            : peer.speaking
+                            ? 'Hablando'
+                            : peer.muted
+                            ? 'Silenciado'
+                            : peer.transport === 'relay'
+                            ? 'Conectado (relay)'
+                            : 'Audio conectado'}
+                        </p>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] tabular-nums">
-                      {radioModeEnabled && (
+                      {radioModeEnabled && peer.connected && (
                         <>
                           {peer.distanceM !== null && (
                             <span className="text-slate-500">
@@ -287,6 +380,17 @@ export const VoiceCallWidget: React.FC<VoiceCallWidgetProps> = ({
                     </div>
                   </div>
                 ))
+              )}
+
+              {connectingPeers.length > 0 && onReconnect && (
+                <button
+                  type="button"
+                  onClick={onReconnect}
+                  className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>Reintentar conexión de audio</span>
+                </button>
               )}
             </div>
           )}

@@ -295,7 +295,7 @@ export const BUILT_IN_PRESETS: RulePreset[] = [
     id: 'builtin_supply_drops',
     name: '📦 Suministros Urbanos',
     description:
-      'Cajas misteriosas caen en calles accesibles aleatorias dentro de la zona segura.',
+      'Cajas tácticas caen en calles accesibles dentro de la zona segura (+1 habilidad y ventaja de rol).',
     builtIn: true,
     rules: {
       ...structuredClone(DEFAULT_RULES),
@@ -309,7 +309,7 @@ export const BUILT_IN_PRESETS: RulePreset[] = [
         dropIntervalSec: 40,
         dropMaxActive: 2,
         dropPickupRadiusM: 22,
-        dropRewardKind: 'tbd',
+        dropRewardKind: 'tactical_boost',
         hotColdEnabled: true,
         hotColdNearM: 35,
         abilitiesEnabled: true,

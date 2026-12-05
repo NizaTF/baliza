@@ -1359,13 +1359,30 @@ export default function App() {
     }
   };
 
+  const roomMutationQueueRef = useRef<Record<string, Promise<unknown>>>({});
+
+  const enqueueRoomMutation = useCallback(
+    <T,>(roomId: string, fn: () => Promise<T>): Promise<T> => {
+      const prev = roomMutationQueueRef.current[roomId] ?? Promise.resolve();
+      const next = prev.catch(() => undefined).then(fn);
+      roomMutationQueueRef.current[roomId] = next;
+      return next.finally(() => {
+        if (roomMutationQueueRef.current[roomId] === next) {
+          delete roomMutationQueueRef.current[roomId];
+        }
+      });
+    },
+    []
+  );
+
   const handleMarkCaught = async (
     targetPlayerId: string,
     byPlayerId: string | 'storm' | 'anticheat' | 'photo' | 'camp' | 'red_light'
   ) => {
     if (!room) return;
     try {
-      const latest = await fetchRoomState(room.id);
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
       const baseRules = latest?.room.rules ?? room.rules;
       const baseMatch = baseRules.matchState;
       if (!baseMatch?.active) return;
@@ -1512,8 +1529,9 @@ export default function App() {
         },
       };
 
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
+      });
     } catch (err) {
       setGlobalNotice(
         err instanceof Error
@@ -1530,39 +1548,41 @@ export default function App() {
   ): Promise<boolean> => {
     if (!room) return false;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active) return false;
-      if (baseMatch.winner) {
-        if (latest?.room) setRoom(latest.room);
+      return await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active) return false;
+        if (baseMatch.winner) {
+          if (latest?.room) setRoom(latest.room);
+          return true;
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextBeacon =
+          beaconActivatorId && baseMatch.extractionBeacon
+            ? {
+                ...baseMatch.extractionBeacon,
+                activatedByPlayerId: beaconActivatorId,
+                activatedAt: nowIso,
+              }
+            : baseMatch.extractionBeacon;
+
+        const nextRules: RoomRules = {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            winner,
+            winReason,
+            endedAt: nowIso,
+            extractionBeacon: nextBeacon,
+          },
+        };
+
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
         return true;
-      }
-
-      const nowIso = new Date().toISOString();
-      const nextBeacon =
-        beaconActivatorId && baseMatch.extractionBeacon
-          ? {
-              ...baseMatch.extractionBeacon,
-              activatedByPlayerId: beaconActivatorId,
-              activatedAt: nowIso,
-            }
-          : baseMatch.extractionBeacon;
-
-      const nextRules: RoomRules = {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          winner,
-          winReason,
-          endedAt: nowIso,
-          extractionBeacon: nextBeacon,
-        },
-      };
-
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
-      return true;
+      });
     } catch {
       return false;
     }
@@ -1571,68 +1591,70 @@ export default function App() {
   const handleUndoCaught = async (targetPlayerId: string) => {
     if (!room) return;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active) return;
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active) return;
 
-      const nextCaught = { ...(baseMatch.caught || {}) };
-      const nextInfected = { ...(baseMatch.infected || {}) };
-      const nextRoles = { ...(baseMatch.roles || {}) };
+        const nextCaught = { ...(baseMatch.caught || {}) };
+        const nextInfected = { ...(baseMatch.infected || {}) };
+        const nextRoles = { ...(baseMatch.roles || {}) };
 
-      if (nextCaught[targetPlayerId]) {
-        delete nextCaught[targetPlayerId];
-      }
-      if (nextInfected[targetPlayerId]) {
-        delete nextInfected[targetPlayerId];
-        nextRoles[targetPlayerId] = 'hider';
-      }
+        if (nextCaught[targetPlayerId]) {
+          delete nextCaught[targetPlayerId];
+        }
+        if (nextInfected[targetPlayerId]) {
+          delete nextInfected[targetPlayerId];
+          nextRoles[targetPlayerId] = 'hider';
+        }
 
-      const shouldClearAllCaughtWin =
-        baseMatch.winner === 'seekers' && baseMatch.winReason === 'all_caught';
+        const shouldClearAllCaughtWin =
+          baseMatch.winner === 'seekers' && baseMatch.winReason === 'all_caught';
 
-      const activePlayers = latest?.players?.length ? latest.players : players;
-      const activeHidersList = activePlayers
-        .filter(
-          (p) =>
-            (nextRoles[p.id] ?? 'hider') === 'hider' && !nextCaught[p.id]
-        )
-        .map((p) => p.id);
-      const nextContractTargets: Record<string, string> = {
-        ...(baseMatch.contractTargets || {}),
-      };
-      if (baseRules.modifiers?.contractHuntEnabled && activeHidersList.length > 0) {
-        let rrIdx = 0;
-        Object.entries(nextRoles).forEach(([pid, r]) => {
-          if (r !== 'seeker' || nextCaught[pid]) {
-            delete nextContractTargets[pid];
-            return;
-          }
-          const curTarget = nextContractTargets[pid];
-          if (!curTarget || !activeHidersList.includes(curTarget)) {
-            nextContractTargets[pid] =
-              activeHidersList[rrIdx % activeHidersList.length];
-            rrIdx += 1;
-          }
-        });
-      }
+        const activePlayers = latest?.players?.length ? latest.players : players;
+        const activeHidersList = activePlayers
+          .filter(
+            (p) =>
+              (nextRoles[p.id] ?? 'hider') === 'hider' && !nextCaught[p.id]
+          )
+          .map((p) => p.id);
+        const nextContractTargets: Record<string, string> = {
+          ...(baseMatch.contractTargets || {}),
+        };
+        if (baseRules.modifiers?.contractHuntEnabled && activeHidersList.length > 0) {
+          let rrIdx = 0;
+          Object.entries(nextRoles).forEach(([pid, r]) => {
+            if (r !== 'seeker' || nextCaught[pid]) {
+              delete nextContractTargets[pid];
+              return;
+            }
+            const curTarget = nextContractTargets[pid];
+            if (!curTarget || !activeHidersList.includes(curTarget)) {
+              nextContractTargets[pid] =
+                activeHidersList[rrIdx % activeHidersList.length];
+              rrIdx += 1;
+            }
+          });
+        }
 
-      const nextRules: RoomRules = {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          roles: nextRoles,
-          caught: nextCaught,
-          infected: nextInfected,
-          contractTargets: nextContractTargets,
-          ...(shouldClearAllCaughtWin
-            ? { winner: null, winReason: null, endedAt: null }
-            : {}),
-        },
-      };
+        const nextRules: RoomRules = {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            roles: nextRoles,
+            caught: nextCaught,
+            infected: nextInfected,
+            contractTargets: nextContractTargets,
+            ...(shouldClearAllCaughtWin
+              ? { winner: null, winReason: null, endedAt: null }
+              : {}),
+          },
+        };
 
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
+      });
     } catch (err) {
       setGlobalNotice(
         err instanceof Error
@@ -1650,57 +1672,59 @@ export default function App() {
     if (!room) return false;
     const actorId = actorPlayerId || playerId;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || baseMatch.winner) return false;
-      if (!(baseRules.modifiers?.abilitiesEnabled ?? true)) return false;
+      return await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return false;
+        if (!(baseRules.modifiers?.abilitiesEnabled ?? true)) return false;
 
-      const bonusUses = baseMatch.dropBonusChargesBy?.[actorId] ?? 0;
-      const maxUses =
-        Math.max(1, baseRules.modifiers?.abilitiesPerPlayer ?? 2) + bonusUses;
-      const prevUses = baseMatch.abilityUses?.[actorId] ?? 0;
-      if (prevUses >= maxUses) return false;
+        const bonusUses = baseMatch.dropBonusChargesBy?.[actorId] ?? 0;
+        const maxUses =
+          Math.max(1, baseRules.modifiers?.abilitiesPerPlayer ?? 2) + bonusUses;
+        const prevUses = baseMatch.abilityUses?.[actorId] ?? 0;
+        if (prevUses >= maxUses) return false;
 
-      const nowMs = Date.now() + clockOffsetMs;
-      const nextUses = {
-        ...(baseMatch.abilityUses || {}),
-        [actorId]: prevUses + 1,
-      };
+        const nowMs = Date.now() + clockOffsetMs;
+        const nextUses = {
+          ...(baseMatch.abilityUses || {}),
+          [actorId]: prevUses + 1,
+        };
 
-      const activeDecoys = (baseMatch.activeDecoys || []).filter(
-        (d) => new Date(d.expiresAt).getTime() > nowMs
-      );
-      const nextCloaks = { ...(baseMatch.activeCloaks || {}) };
-
-      if (kind === 'decoy') {
-        if (!coords) return false;
-        const playerObj = (latest?.players || players).find(
-          (p) => p.id === actorId
+        const activeDecoys = (baseMatch.activeDecoys || []).filter(
+          (d) => new Date(d.expiresAt).getTime() > nowMs
         );
-        activeDecoys.push({
-          id: `decoy_${actorId}_${Math.round(nowMs)}`,
-          ownerPlayerId: actorId,
-          label: playerObj?.name || 'Fugitivo',
-          lat: coords.lat,
-          lng: coords.lng,
-          expiresAt: new Date(nowMs + 25000).toISOString(),
-        });
-      } else if (kind === 'cloak') {
-        nextCloaks[actorId] = new Date(nowMs + 20000).toISOString();
-      }
+        const nextCloaks = { ...(baseMatch.activeCloaks || {}) };
 
-      const updated = await updateRoomRules(room.id, {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          abilityUses: nextUses,
-          activeDecoys,
-          activeCloaks: nextCloaks,
-        },
+        if (kind === 'decoy') {
+          if (!coords) return false;
+          const playerObj = (latest?.players || players).find(
+            (p) => p.id === actorId
+          );
+          activeDecoys.push({
+            id: `decoy_${actorId}_${Math.round(nowMs)}`,
+            ownerPlayerId: actorId,
+            label: playerObj?.name || 'Fugitivo',
+            lat: coords.lat,
+            lng: coords.lng,
+            expiresAt: new Date(nowMs + 25000).toISOString(),
+          });
+        } else if (kind === 'cloak') {
+          nextCloaks[actorId] = new Date(nowMs + 20000).toISOString();
+        }
+
+        const updated = await updateRoomRules(room.id, {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            abilityUses: nextUses,
+            activeDecoys,
+            activeCloaks: nextCloaks,
+          },
+        });
+        setRoom(updated);
+        return true;
       });
-      setRoom(updated);
-      return true;
     } catch {
       return false;
     }
@@ -1714,43 +1738,45 @@ export default function App() {
   ): Promise<boolean> => {
     if (!room) return false;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || baseMatch.winner) return false;
-      if (!(baseRules.modifiers?.supplyDropsEnabled ?? false)) return false;
+      return await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return false;
+        if (!(baseRules.modifiers?.supplyDropsEnabled ?? false)) return false;
 
-      const existingDrops = baseMatch.supplyDrops || [];
-      const maxActive = Math.max(
-        1,
-        Math.min(6, baseRules.modifiers?.dropMaxActive ?? 2)
-      );
-      const activeCount = existingDrops.filter(
-        (d) => !d.collectedByPlayerId
-      ).length;
-      if (activeCount >= maxActive) return false;
+        const existingDrops = baseMatch.supplyDrops || [];
+        const maxActive = Math.max(
+          1,
+          Math.min(6, baseRules.modifiers?.dropMaxActive ?? 2)
+        );
+        const activeCount = existingDrops.filter(
+          (d) => !d.collectedByPlayerId
+        ).length;
+        if (activeCount >= maxActive) return false;
 
-      const nowMs = Date.now() + clockOffsetMs;
-      const newDrop: SupplyDropRecord = {
-        id: `drop_${Math.round(nowMs)}_${Math.random().toString(36).slice(2, 6)}`,
-        lat,
-        lng,
-        radiusM,
-        spawnedAt: new Date(nowMs).toISOString(),
-        rewardKind,
-        collectedByPlayerId: null,
-        collectedAt: null,
-      };
+        const nowMs = Date.now() + clockOffsetMs;
+        const newDrop: SupplyDropRecord = {
+          id: `drop_${Math.round(nowMs)}_${Math.random().toString(36).slice(2, 6)}`,
+          lat,
+          lng,
+          radiusM,
+          spawnedAt: new Date(nowMs).toISOString(),
+          rewardKind,
+          collectedByPlayerId: null,
+          collectedAt: null,
+        };
 
-      const updated = await updateRoomRules(room.id, {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          supplyDrops: [...existingDrops, newDrop],
-        },
+        const updated = await updateRoomRules(room.id, {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            supplyDrops: [...existingDrops, newDrop],
+          },
+        });
+        setRoom(updated);
+        return true;
       });
-      setRoom(updated);
-      return true;
     } catch {
       return false;
     }
@@ -1763,51 +1789,113 @@ export default function App() {
     if (!room) return false;
     const actorId = actorPlayerId || playerId;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || baseMatch.winner) return false;
+      return await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return false;
 
-      const existingDrops = baseMatch.supplyDrops || [];
-      const targetIdx = existingDrops.findIndex(
-        (d) => d.id === dropId && !d.collectedByPlayerId
-      );
-      if (targetIdx === -1) return false;
+        const existingDrops = baseMatch.supplyDrops || [];
+        const targetIdx = existingDrops.findIndex(
+          (d) => d.id === dropId && !d.collectedByPlayerId
+        );
+        if (targetIdx === -1) return false;
 
-      const nowIso = new Date(Date.now() + clockOffsetMs).toISOString();
-      const targetDrop = existingDrops[targetIdx];
-      const nextDrops = existingDrops.map((d, idx) =>
-        idx === targetIdx
-          ? {
-              ...d,
-              collectedByPlayerId: actorId,
-              collectedAt: nowIso,
-            }
-          : d
-      );
-      const nextDropsCollectedBy = {
-        ...(baseMatch.dropsCollectedBy || {}),
-        [actorId]: (baseMatch.dropsCollectedBy?.[actorId] ?? 0) + 1,
-      };
-      const nextDropBonusChargesBy = {
-        ...(baseMatch.dropBonusChargesBy || {}),
-      };
-      if (targetDrop.rewardKind === 'ability_charge') {
-        nextDropBonusChargesBy[actorId] =
-          (nextDropBonusChargesBy[actorId] ?? 0) + 1;
-      }
+        const nowMs = Date.now() + clockOffsetMs;
+        const nowIso = new Date(nowMs).toISOString();
+        const targetDrop = existingDrops[targetIdx];
+        const nextDrops = existingDrops.map((d, idx) =>
+          idx === targetIdx
+            ? {
+                ...d,
+                collectedByPlayerId: actorId,
+                collectedAt: nowIso,
+              }
+            : d
+        );
+        const nextDropsCollectedBy = {
+          ...(baseMatch.dropsCollectedBy || {}),
+          [actorId]: (baseMatch.dropsCollectedBy?.[actorId] ?? 0) + 1,
+        };
+        const nextDropBonusChargesBy = {
+          ...(baseMatch.dropBonusChargesBy || {}),
+        };
+        const grantsCharge =
+          targetDrop.rewardKind === 'ability_charge' ||
+          targetDrop.rewardKind === 'tactical_boost' ||
+          targetDrop.rewardKind === 'tbd';
+        if (grantsCharge) {
+          nextDropBonusChargesBy[actorId] =
+            (nextDropBonusChargesBy[actorId] ?? 0) + 1;
+        }
 
-      const updated = await updateRoomRules(room.id, {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          supplyDrops: nextDrops,
-          dropsCollectedBy: nextDropsCollectedBy,
-          dropBonusChargesBy: nextDropBonusChargesBy,
-        },
+        const nextCloaks = { ...(baseMatch.activeCloaks || {}) };
+        const actorRole = baseMatch.roles?.[actorId] ?? 'hider';
+        if (
+          (targetDrop.rewardKind === 'tactical_boost' ||
+            targetDrop.rewardKind === 'tbd') &&
+          actorRole === 'hider'
+        ) {
+          const prevCloakMs = nextCloaks[actorId]
+            ? new Date(nextCloaks[actorId]).getTime()
+            : 0;
+          const safePrevMs = Number.isNaN(prevCloakMs) ? 0 : prevCloakMs;
+          nextCloaks[actorId] = new Date(
+            Math.max(safePrevMs, nowMs + 12000)
+          ).toISOString();
+        }
+
+        const updated = await updateRoomRules(room.id, {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            supplyDrops: nextDrops,
+            dropsCollectedBy: nextDropsCollectedBy,
+            dropBonusChargesBy: nextDropBonusChargesBy,
+            activeCloaks: nextCloaks,
+          },
+        });
+        setRoom(updated);
+        return true;
       });
-      setRoom(updated);
-      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleRelocateSupplyDrop = async (
+    dropId: string,
+    lat: number,
+    lng: number
+  ): Promise<boolean> => {
+    if (!room) return false;
+    try {
+      return await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return false;
+
+        const existingDrops = baseMatch.supplyDrops || [];
+        const targetIdx = existingDrops.findIndex(
+          (d) => d.id === dropId && !d.collectedByPlayerId
+        );
+        if (targetIdx === -1) return false;
+
+        const nextDrops = existingDrops.map((d, idx) =>
+          idx === targetIdx ? { ...d, lat, lng } : d
+        );
+
+        const updated = await updateRoomRules(room.id, {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            supplyDrops: nextDrops,
+          },
+        });
+        setRoom(updated);
+        return true;
+      });
     } catch {
       return false;
     }
@@ -1816,40 +1904,42 @@ export default function App() {
   const handleStartPhotoChallenge = async (windowSec: number) => {
     if (!room) return;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || baseMatch.winner) return;
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return;
 
-      const existing = baseMatch.photoChallenge;
-      const existingEndMs = existing
-        ? new Date(existing.reviewExpiresAt || existing.expiresAt).getTime()
-        : 0;
-      if (existing && existingEndMs > Date.now()) {
-        return;
-      }
+        const existing = baseMatch.photoChallenge;
+        const existingEndMs = existing
+          ? new Date(existing.reviewExpiresAt || existing.expiresAt).getTime()
+          : 0;
+        if (existing && existingEndMs > Date.now()) {
+          return;
+        }
 
-      const nowMs = Date.now() + clockOffsetMs;
-      const reviewExtraSec = 15;
-      const expiresMs = nowMs + windowSec * 1000;
-      const nextRules: RoomRules = {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          photoChallenge: {
-            id: `photo_${Math.round(nowMs)}`,
-            startedAt: new Date(nowMs).toISOString(),
-            expiresAt: new Date(expiresMs).toISOString(),
-            windowSec,
-            reviewExtraSec,
-            reviewExpiresAt: new Date(expiresMs + reviewExtraSec * 1000).toISOString(),
-            completedBy: {},
-            proofs: {},
+        const nowMs = Date.now() + clockOffsetMs;
+        const reviewExtraSec = 15;
+        const expiresMs = nowMs + windowSec * 1000;
+        const nextRules: RoomRules = {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            photoChallenge: {
+              id: `photo_${Math.round(nowMs)}`,
+              startedAt: new Date(nowMs).toISOString(),
+              expiresAt: new Date(expiresMs).toISOString(),
+              windowSec,
+              reviewExtraSec,
+              reviewExpiresAt: new Date(expiresMs + reviewExtraSec * 1000).toISOString(),
+              completedBy: {},
+              proofs: {},
+            },
           },
-        },
-      };
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
+        };
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
+      });
     } catch {
       // Ignorar fallo transitorio; el siguiente ciclo reintentará si hace falta
     }
@@ -1864,41 +1954,43 @@ export default function App() {
   ) => {
     if (!room) return;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || !baseMatch.photoChallenge) return;
-      if (baseMatch.photoChallenge.id !== challengeId) return;
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || !baseMatch.photoChallenge) return;
+        if (baseMatch.photoChallenge.id !== challengeId) return;
 
-      const nowIso = new Date().toISOString();
-      const nextProofs = { ...(baseMatch.photoChallenge.proofs || {}) };
-      if (proofDataUrl) {
-        nextProofs[targetPlayerId] = {
-          dataUrl: proofDataUrl,
-          at: nowIso,
-          ...(playerName ? { playerName } : {}),
-        };
-      }
+        const nowIso = new Date().toISOString();
+        const nextProofs = { ...(baseMatch.photoChallenge.proofs || {}) };
+        if (proofDataUrl) {
+          nextProofs[targetPlayerId] = {
+            dataUrl: proofDataUrl,
+            at: nowIso,
+            ...(playerName ? { playerName } : {}),
+          };
+        }
 
-      const nextRules: RoomRules = {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          photoChallenge: {
-            ...baseMatch.photoChallenge,
-            completedBy: {
-              ...(baseMatch.photoChallenge.completedBy || {}),
-              [targetPlayerId]: {
-                at: nowIso,
-                status,
+        const nextRules: RoomRules = {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            photoChallenge: {
+              ...baseMatch.photoChallenge,
+              completedBy: {
+                ...(baseMatch.photoChallenge.completedBy || {}),
+                [targetPlayerId]: {
+                  at: nowIso,
+                  status,
+                },
               },
+              proofs: nextProofs,
             },
-            proofs: nextProofs,
           },
-        },
-      };
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
+        };
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
+      });
     } catch {
       // Ignorar
     }
@@ -1907,55 +1999,57 @@ export default function App() {
   const handleEliminatePhotoTimeouts = async (targetPlayerIds: string[]) => {
     if (!room || targetPlayerIds.length === 0) return;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active || baseMatch.winner) return;
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active || baseMatch.winner) return;
 
-      const nowIso = new Date().toISOString();
-      const nextCaught = { ...(baseMatch.caught || {}) };
-      let changed = false;
+        const nowIso = new Date().toISOString();
+        const nextCaught = { ...(baseMatch.caught || {}) };
+        let changed = false;
 
-      targetPlayerIds.forEach((id) => {
-        if (!nextCaught[id]) {
-          nextCaught[id] = { at: nowIso, byPlayerId: 'photo' };
-          changed = true;
-        }
+        targetPlayerIds.forEach((id) => {
+          if (!nextCaught[id]) {
+            nextCaught[id] = { at: nowIso, byPlayerId: 'photo' };
+            changed = true;
+          }
+        });
+
+        if (!changed) return;
+
+        const activePlayers = latest?.players?.length ? latest.players : players;
+        const roleHiders = Object.entries(baseMatch.roles || {})
+          .filter(([, role]) => role === 'hider')
+          .map(([id]) => id);
+        const activePlayerIds = new Set(activePlayers.map((p) => p.id));
+        const hiderIds =
+          activePlayerIds.size > 0
+            ? roleHiders.filter((id) => activePlayerIds.has(id))
+            : roleHiders;
+        const hadHiders =
+          hiderIds.length > 0 || Object.keys(baseMatch.infected || {}).length > 0;
+        const remainingHiders = hiderIds.filter((id) => !nextCaught[id]).length;
+        const shouldSeekersWin =
+          !baseMatch.winner && hadHiders && remainingHiders === 0;
+
+        const nextRules: RoomRules = {
+          ...baseRules,
+          matchState: {
+            ...baseMatch,
+            caught: nextCaught,
+            ...(shouldSeekersWin
+              ? {
+                  winner: 'seekers' as MatchWinner,
+                  winReason: 'all_caught' as MatchWinReason,
+                  endedAt: nowIso,
+                }
+              : {}),
+          },
+        };
+        const updated = await updateRoomRules(room.id, nextRules);
+        setRoom(updated);
       });
-
-      if (!changed) return;
-
-      const activePlayers = latest?.players?.length ? latest.players : players;
-      const roleHiders = Object.entries(baseMatch.roles || {})
-        .filter(([, role]) => role === 'hider')
-        .map(([id]) => id);
-      const activePlayerIds = new Set(activePlayers.map((p) => p.id));
-      const hiderIds =
-        activePlayerIds.size > 0
-          ? roleHiders.filter((id) => activePlayerIds.has(id))
-          : roleHiders;
-      const hadHiders =
-        hiderIds.length > 0 || Object.keys(baseMatch.infected || {}).length > 0;
-      const remainingHiders = hiderIds.filter((id) => !nextCaught[id]).length;
-      const shouldSeekersWin =
-        !baseMatch.winner && hadHiders && remainingHiders === 0;
-
-      const nextRules: RoomRules = {
-        ...baseRules,
-        matchState: {
-          ...baseMatch,
-          caught: nextCaught,
-          ...(shouldSeekersWin
-            ? {
-                winner: 'seekers' as MatchWinner,
-                winReason: 'all_caught' as MatchWinReason,
-                endedAt: nowIso,
-              }
-            : {}),
-        },
-      };
-      const updated = await updateRoomRules(room.id, nextRules);
-      setRoom(updated);
     } catch {
       // Ignorar
     }
@@ -2222,6 +2316,9 @@ export default function App() {
           initialSeekers: firstBot ? [firstBot.id] : [],
           hideTimeSec: sandboxRules.hideTimeSec,
           extractionBeacon,
+          supplyDrops: [],
+          dropsCollectedBy: {},
+          dropBonusChargesBy: {},
           winner: null,
           winReason: null,
           endedAt: null,
@@ -2253,16 +2350,18 @@ export default function App() {
   ) => {
     if (!room) return;
     try {
-      const latest = await fetchRoomState(room.id);
-      const baseRules = latest?.room.rules ?? room.rules;
-      const baseMatch = baseRules.matchState;
-      if (!baseMatch?.active) return;
-      const nextMatch = updater(baseMatch, baseRules);
-      const updated = await updateRoomRules(room.id, {
-        ...baseRules,
-        matchState: nextMatch,
+      await enqueueRoomMutation(room.id, async () => {
+        const latest = await fetchRoomState(room.id);
+        const baseRules = latest?.room.rules ?? room.rules;
+        const baseMatch = baseRules.matchState;
+        if (!baseMatch?.active) return;
+        const nextMatch = updater(baseMatch, baseRules);
+        const updated = await updateRoomRules(room.id, {
+          ...baseRules,
+          matchState: nextMatch,
+        });
+        setRoom(updated);
       });
-      setRoom(updated);
     } catch (err) {
       setGlobalNotice(
         err instanceof Error
@@ -2425,6 +2524,7 @@ export default function App() {
           onActivateAbility={handleActivateAbility}
           onSpawnSupplyDrop={handleSpawnSupplyDrop}
           onCollectSupplyDrop={handleCollectSupplyDrop}
+          onRelocateSupplyDrop={handleRelocateSupplyDrop}
           onEndMatch={handleEndMatch}
           onLeaveRoom={handleLeaveRoom}
           sandboxUnlocked={sandboxUnlocked}

@@ -988,19 +988,23 @@ export const RulesEditor: React.FC<RulesEditorProps> = ({
                       {(
                         [
                           {
-                            id: 'tbd' as const,
-                            label: '🎁 Por definir',
-                            hint: 'Caja misteriosa recogible (recompensa futura)',
+                            id: 'tactical_boost' as const,
+                            label: '🎁 Caja Táctica',
+                            hint: '+1 habilidad + 12s Silencio (fugitivos) u 8s Rastreo (buscadores)',
                           },
                           {
                             id: 'ability_charge' as const,
                             label: '🪄 +1 Habilidad',
-                            hint: 'Suma 1 carga extra al recogerlo',
+                            hint: 'Suma 1 carga extra de habilidad al recogerlo',
                           },
                         ] as const
                       ).map((opt) => {
-                        const active =
-                          (draft.modifiers.dropRewardKind ?? 'tbd') === opt.id;
+                        const normalizedKind =
+                          draft.modifiers.dropRewardKind === 'tbd' ||
+                          !draft.modifiers.dropRewardKind
+                            ? 'tactical_boost'
+                            : draft.modifiers.dropRewardKind;
+                        const active = normalizedKind === opt.id;
                         return (
                           <button
                             key={opt.id}

@@ -53,7 +53,7 @@ export interface CaughtRecord {
     | 'late_join';
 }
 
-export type DropRewardKind = 'tbd' | 'ability_charge';
+export type DropRewardKind = 'tbd' | 'ability_charge' | 'tactical_boost';
 
 export interface SupplyDropRecord {
   id: string;
@@ -452,7 +452,7 @@ export const DEFAULT_RULES: RoomRules = {
     dropIntervalSec: 45,
     dropMaxActive: 2,
     dropPickupRadiusM: 22,
-    dropRewardKind: 'tbd',
+    dropRewardKind: 'tactical_boost',
     testJoystickEnabled: false,
     testJoystickDefaultSpeed: 'run',
   },

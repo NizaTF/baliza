@@ -971,6 +971,8 @@ export function pickBotAbilityAction(params: {
   caughtMap: Record<string, CaughtRecord>;
   abilityUses: Record<string, number>;
   abilitiesMax: number;
+  abilitiesBaseMax?: number;
+  dropBonusChargesBy?: Record<string, number>;
   preferredBotId?: string;
 }): {
   botId: string;
@@ -984,12 +986,16 @@ export function pickBotAbilityAction(params: {
     caughtMap,
     abilityUses,
     abilitiesMax,
+    abilitiesBaseMax,
+    dropBonusChargesBy,
     preferredBotId,
   } = params;
 
   const eligible = players.filter((p) => {
     if (!isBotPlayerId(p.id) || caughtMap[p.id]) return false;
-    return (abilityUses[p.id] ?? 0) < abilitiesMax;
+    const baseMax = abilitiesBaseMax ?? abilitiesMax;
+    const botMax = baseMax + (dropBonusChargesBy?.[p.id] ?? 0);
+    return (abilityUses[p.id] ?? 0) < botMax;
   });
   if (eligible.length === 0) return null;
 

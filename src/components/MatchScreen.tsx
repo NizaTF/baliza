@@ -261,6 +261,11 @@ interface MatchScreenProps {
     dropId: string,
     actorPlayerId?: string
   ) => Promise<boolean>;
+  onRelocateSupplyDrop?: (
+    dropId: string,
+    lat: number,
+    lng: number
+  ) => Promise<boolean>;
   onEndMatch: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
   sandboxUnlocked?: boolean;
@@ -330,6 +335,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   onActivateAbility,
   onSpawnSupplyDrop,
   onCollectSupplyDrop,
+  onRelocateSupplyDrop,
   onEndMatch,
   onLeaveRoom,
   sandboxUnlocked = false,
@@ -464,6 +470,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     null
   );
   const [confirmCatchId, setConfirmCatchId] = useState<string | null>(null);
+  const [confirmProximityCatchId, setConfirmProximityCatchId] = useState<string | null>(
+    null
+  );
   const [busyCatchId, setBusyCatchId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [captureToast, setCaptureToast] = useState<string | null>(null);
@@ -547,6 +556,9 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     pttActive: false,
     localSpeaking: false,
     hasMic: true,
+    playbackBlocked: false,
+    connectedCount: 0,
+    connectingCount: 0,
     error: null,
     activeSpeech: null,
     peers: [],
@@ -705,12 +717,12 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     matchWinner,
   ]);
 
-  const handleJoinVoiceCall = async () => {
+  const handleJoinVoiceCall = async (forceAllowNoMic = false) => {
     if (!voiceChannel || !voiceManagerRef.current) return;
     unlockRetroAudio();
     voiceManagerRef.current.unlockAudio();
     const ok = await voiceManagerRef.current.join(voiceChannel, {
-      allowNoMic: canRunBotVoice,
+      allowNoMic: forceAllowNoMic || canRunBotVoice,
     });
     if (ok) {
       usedVoiceCallRef.current = true;
@@ -741,6 +753,16 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       playRadioSquelchSound(active ? 'tx_start' : 'tx_end');
     }
     voiceManagerRef.current.setPttActive(active);
+  };
+
+  const handleUnlockVoiceAudio = () => {
+    unlockRetroAudio();
+    voiceManagerRef.current?.unlockAudio();
+  };
+
+  const handleReconnectVoice = () => {
+    unlockRetroAudio();
+    void voiceManagerRef.current?.reconnectAll();
   };
 
   useEffect(() => {
@@ -940,10 +962,13 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   const prevRlglPhaseRef = useRef<RedLightPhase | null>(null);
   const isMyRlglExposedRef = useRef<boolean>(false);
   const rlglPhaseRef = useRef<RedLightPhase>('green');
+  const lastRlglFreezeTickMsRef = useRef<number | null>(null);
   const activeSupplyDropsRef = useRef<SupplyDropRecord[]>(activeSupplyDrops);
   const supplyDropsRef = useRef<SupplyDropRecord[]>(supplyDrops);
+  const dropBonusChargesByRef = useRef<Record<string, number>>(dropBonusChargesBy);
   const huntElapsedSecRef = useRef<number>(0);
   const collectingDropIdsRef = useRef<Set<string>>(new Set());
+  const relocatingDropIdsRef = useRef<Set<string>>(new Set());
   const lastDropSpawnAtMsRef = useRef<number>(0);
   const dropSpawningRef = useRef<boolean>(false);
   const seenCollectedDropIdsRef = useRef<Set<string> | null>(null);
@@ -967,6 +992,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
   extractionBeaconRef.current = extractionBeacon;
   activeSupplyDropsRef.current = activeSupplyDrops;
   supplyDropsRef.current = supplyDrops;
+  dropBonusChargesByRef.current = dropBonusChargesBy;
   matchWinnerRef.current = matchWinner;
   otherLocationsRef.current = otherLocations;
   trailEnabledRef.current = trailEnabled;
@@ -1183,6 +1209,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     setPocketCompassOn(false);
     setPocketVoiceOn(false);
     setConfirmCatchId(null);
+    setConfirmProximityCatchId(null);
     if (!sandboxUnlocked) {
       setJoystickActive(false);
     }
@@ -1958,6 +1985,20 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       if (otherRole === myRole) return;
       const loc = otherLocations[p.id];
       if (!loc || now - loc.updatedAt > 20000) return;
+      if (myRole === 'seeker' && otherRole === 'hider') {
+        const cloakStr = match?.activeCloaks?.[p.id];
+        const cloakUntil = cloakStr ? new Date(cloakStr).getTime() : 0;
+        const isCloaked = cloakUntil > syncedNowMs;
+        const isStealth = stealthStillEnabled && Boolean(loc.isStill);
+        const isExposed =
+          Boolean(loc.stormExposed) ||
+          Boolean(loc.campExposed) ||
+          Boolean(loc.rlglExposed) ||
+          (locationGuardEnabled &&
+            (peerLocationStatuses[p.id] === 'disabled' ||
+              Boolean(loc.locationDisabled)));
+        if ((isCloaked || isStealth) && !isExposed) return;
+      }
       const d = distanceMeters(myPos.lat, myPos.lng, loc.lat, loc.lng);
       if (d < minOpponentDist) minOpponentDist = d;
     });
@@ -1982,6 +2023,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     currentPlayerId,
     caughtMap,
     match?.roles,
+    match?.activeCloaks,
+    syncedNowMs,
+    stealthStillEnabled,
+    locationGuardEnabled,
+    peerLocationStatuses,
     myRole,
     otherLocations,
   ]);
@@ -2210,6 +2256,65 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       nowMs - slowStealthSinceRef.current >= stealthStillDelaySec * 1000
   );
 
+  // Modo Luz Verde, Luz Roja (solo afecta a los que se esconden; buscadores pueden moverse)
+  const rlglEval = useMemo(() => {
+    if (!redLightGreenLightEnabled || !isHuntPhase || matchWinner) {
+      return null;
+    }
+    return evaluateRedLightGreenLight({
+      huntElapsedSec,
+      startedAtMs: huntStartMs,
+      greenSec: rlglGreenSec,
+      redSec: rlglRedSec,
+    });
+  }, [
+    redLightGreenLightEnabled,
+    isHuntPhase,
+    matchWinner,
+    huntElapsedSec,
+    huntStartMs,
+    rlglGreenSec,
+    rlglRedSec,
+  ]);
+
+  const rlglPhase: RedLightPhase = rlglEval?.phase ?? 'green';
+  rlglPhaseRef.current = rlglPhase;
+
+  // Si Luz Roja está activa, congelar el temporizador anti-camper para no castigar al fugitivo por quedarse quieto
+  useEffect(() => {
+    const shouldFreezeAntiCamp = Boolean(
+      antiCampEnabled &&
+        redLightGreenLightEnabled &&
+        isHuntPhase &&
+        !matchWinner &&
+        !myCaughtRecord &&
+        myRole === 'hider' &&
+        rlglPhase === 'red' &&
+        motionAnchorRef.current
+    );
+    if (!shouldFreezeAntiCamp) {
+      lastRlglFreezeTickMsRef.current = null;
+      return;
+    }
+    if (lastRlglFreezeTickMsRef.current !== null && motionAnchorRef.current) {
+      const creditMs = Math.min(
+        1000,
+        Math.max(0, nowMs - lastRlglFreezeTickMsRef.current)
+      );
+      motionAnchorRef.current.sinceMs += creditMs;
+    }
+    lastRlglFreezeTickMsRef.current = nowMs;
+  }, [
+    nowMs,
+    antiCampEnabled,
+    redLightGreenLightEnabled,
+    isHuntPhase,
+    matchWinner,
+    myCaughtRecord,
+    myRole,
+    rlglPhase,
+  ]);
+
   const antiCampElapsedSec =
     antiCampEnabled &&
     (antiCampEliminate || myRole === 'hider') &&
@@ -2274,30 +2379,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     currentPlayerId,
     onMarkCaught,
   ]);
-
-  // Modo Luz Verde, Luz Roja (solo afecta a los que se esconden; buscadores pueden moverse)
-  const rlglEval = useMemo(() => {
-    if (!redLightGreenLightEnabled || !isHuntPhase || matchWinner) {
-      return null;
-    }
-    return evaluateRedLightGreenLight({
-      huntElapsedSec,
-      startedAtMs: huntStartMs,
-      greenSec: rlglGreenSec,
-      redSec: rlglRedSec,
-    });
-  }, [
-    redLightGreenLightEnabled,
-    isHuntPhase,
-    matchWinner,
-    huntElapsedSec,
-    huntStartMs,
-    rlglGreenSec,
-    rlglRedSec,
-  ]);
-
-  const rlglPhase: RedLightPhase = rlglEval?.phase ?? 'green';
-  rlglPhaseRef.current = rlglPhase;
 
   useEffect(() => {
     if (!redLightGreenLightEnabled || !isHuntPhase || matchWinner || !rlglEval) {
@@ -2523,6 +2604,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     isMyLocationTampered,
     isMyStealthStill,
     isMyCampExposed,
+    isMyRlglExposed,
     joystickActive,
     mySpeedMps,
     myCrouchMode,
@@ -3042,6 +3124,11 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     const lateSpectatorsCount = players.filter(
       (p) => caughtMap[p.id]?.byPlayerId === 'late_join'
     ).length;
+    const activeSeekers = players.filter(
+      (p) =>
+        (match?.roles?.[p.id] ?? 'hider') === 'seeker' &&
+        !caughtMap[p.id]
+    ).length;
     return {
       totalHiders: hiders.length,
       activeHiders: activeHiders.length,
@@ -3049,8 +3136,54 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         0,
         players.length - hiders.length - lateSpectatorsCount
       ),
+      activeSeekers,
     };
   }, [players, match?.roles, caughtMap]);
+
+  const nearestCatchableHider = useMemo(() => {
+    if (
+      myRole !== 'seeker' ||
+      isSpectator ||
+      !isHuntPhase ||
+      matchWinner ||
+      !myPos
+    ) {
+      return null;
+    }
+    const now = Date.now();
+    let best: { player: PlayerRecord; distM: number } | null = null;
+    players.forEach((p) => {
+      if (p.id === currentPlayerId || caughtMap[p.id]) return;
+      if ((match?.roles?.[p.id] ?? 'hider') !== 'hider') return;
+      const loc = otherLocations[p.id];
+      if (!loc || now - loc.updatedAt > 25000) return;
+      const dist = distanceMeters(myPos.lat, myPos.lng, loc.lat, loc.lng);
+      if (dist <= 20 && (!best || dist < best.distM)) {
+        best = { player: p, distM: Math.max(1, Math.round(dist)) };
+      }
+    });
+    return best as { player: PlayerRecord; distM: number } | null;
+  }, [
+    myRole,
+    isSpectator,
+    isHuntPhase,
+    matchWinner,
+    myPos,
+    players,
+    currentPlayerId,
+    caughtMap,
+    match?.roles,
+    otherLocations,
+  ]);
+
+  useEffect(() => {
+    if (
+      confirmProximityCatchId &&
+      nearestCatchableHider?.player.id !== confirmProximityCatchId
+    ) {
+      setConfirmProximityCatchId(null);
+    }
+  }, [confirmProximityCatchId, nearestCatchableHider]);
 
   const infectedCount = Object.keys(infectedMap).length;
   const hadAnyHiders = hiderStats.totalHiders > 0 || infectedCount > 0;
@@ -3224,9 +3357,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       return;
     }
 
-    const activeSeekersCount = players.filter(
-      (p) => (match?.roles?.[p.id] ?? 'hider') === 'seeker' && !caughtMap[p.id]
-    ).length;
+    const activeSeekersCount = hiderStats.activeSeekers;
     let pendingWin: { winner: MatchWinner; reason: MatchWinReason } | null = null;
     if (hadAnyHiders && hiderStats.activeHiders === 0) {
       pendingWin = { winner: 'seekers', reason: 'all_caught' };
@@ -3265,6 +3396,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     canCheckAllCaught,
     hadAnyHiders,
     hiderStats.activeHiders,
+    hiderStats.seekersCount,
+    hiderStats.activeSeekers,
     isTimeLimitReached,
     isHost,
     onDeclareWinner,
@@ -3954,6 +4087,44 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     }
 
     const trySpawn = () => {
+      const snap = snapshotRef.current;
+
+      // Reubicar drops activos que hayan quedado atrapados fuera de la zona segura al encogerse la tormenta
+      if (onRelocateSupplyDrop && activeSupplyDropsRef.current.length > 0) {
+        const stranded = activeSupplyDropsRef.current.find(
+          (d) =>
+            !relocatingDropIdsRef.current.has(d.id) &&
+            distanceMeters(d.lat, d.lng, snap.currentLat, snap.currentLng) >
+              Math.max(12, snap.currentRadius - 6)
+        );
+        if (stranded) {
+          relocatingDropIdsRef.current.add(stranded.id);
+          const relocatedPt = computeDropSpawnPoint({
+            streetGraph: botStreetGraphRef.current,
+            safeCenter: { lat: snap.currentLat, lng: snap.currentLng },
+            safeRadiusM: snap.currentRadius,
+            existingDrops: activeSupplyDropsRef.current.filter(
+              (x) => x.id !== stranded.id
+            ),
+          });
+          void onRelocateSupplyDrop(
+            stranded.id,
+            relocatedPt.lat,
+            relocatedPt.lng
+          )
+            .then((ok) => {
+              if (ok) {
+                triggerAbilityToast(
+                  '📦 Un drop fuera de zona fue reubicado en la zona segura'
+                );
+              }
+            })
+            .finally(() => {
+              relocatingDropIdsRef.current.delete(stranded.id);
+            });
+        }
+      }
+
       if (dropSpawningRef.current) return;
       if (activeSupplyDropsRef.current.length >= dropMaxActive) return;
 
@@ -3980,7 +4151,6 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
       }
 
       dropSpawningRef.current = true;
-      const snap = snapshotRef.current;
       const pt = computeDropSpawnPoint({
         streetGraph: botStreetGraphRef.current,
         safeCenter: { lat: snap.currentLat, lng: snap.currentLng },
@@ -4014,6 +4184,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     isHuntPhase,
     matchWinner,
     onSpawnSupplyDrop,
+    onRelocateSupplyDrop,
     dropMaxActive,
     dropIntervalSec,
     dropPickupRadiusM,
@@ -4043,10 +4214,18 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
           if (ok) {
             playSupplyDropSound('collect');
             triggerHaptic([20, 25, 45]);
+            const isTactical =
+              drop.rewardKind === 'tactical_boost' || drop.rewardKind === 'tbd';
+            if (isTactical && myRole === 'seeker') {
+              const nowSynced = Date.now() + clockOffsetRef.current;
+              setQuickScanUntilMs((prev) => Math.max(prev, nowSynced + 8000));
+            }
             triggerAbilityToast(
-              drop.rewardKind === 'ability_charge'
-                ? '📦 ¡Drop recogido! +1 uso de habilidad'
-                : '📦 ¡Drop recogido! Recompensa por definir'
+              isTactical
+                ? myRole === 'hider'
+                  ? '📦 ¡Caja Táctica! +1 Hab. y 12s Silencio'
+                  : '📦 ¡Caja Táctica! +1 Hab. y 8s Rastreo'
+                : '📦 ¡Drop recogido! +1 uso de habilidad'
             );
           } else {
             collectingDropIdsRef.current.delete(drop.id);
@@ -4060,6 +4239,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
     isHuntPhase,
     matchWinner,
     isSpectator,
+    myRole,
     myPos,
     onCollectSupplyDrop,
     activeSupplyDrops,
@@ -5266,6 +5446,7 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         sandboxBotsAutoPlay &&
         isHuntPhaseRef.current &&
         !matchWinnerRef.current &&
+        huntElapsedSecRef.current >= 3.5 &&
         realNow - botStartAtMsRef.current > 3500 &&
         realNow - lastNearAnchorAtRef.current > 3000 &&
         realNow - lastBotCaptureAtRef.current > 4500
@@ -5384,6 +5565,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
         caughtMap: caughtMapRef.current,
         abilityUses: abilityUsesRef.current,
         abilitiesMax,
+        abilitiesBaseMax,
+        dropBonusChargesBy: dropBonusChargesByRef.current,
       });
       if (!pick) return;
       const botLoc =
@@ -6329,7 +6512,8 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                   : 'Fugitivo'}
               </span>
               <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
-                {hiderStats.activeHiders}/{hiderStats.totalHiders}
+                {hiderStats.activeHiders}/
+                {hiderStats.totalHiders + (infectionModeEnabled ? infectedCount : 0)}
               </span>
             </div>
 
@@ -6976,6 +7160,38 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
 
             {/* Esquina inferior izquierda: Habilidades, Captura y/o Espectador/Joystick */}
             <div className="pointer-events-auto absolute left-2.5 bottom-2.5 sm:left-4 sm:bottom-3.5 z-20 flex flex-col items-start gap-1.5">
+              {nearestCatchableHider && (
+                <button
+                  type="button"
+                  disabled={busyCatchId === nearestCatchableHider.player.id}
+                  onClick={() => {
+                    if (
+                      confirmProximityCatchId === nearestCatchableHider.player.id
+                    ) {
+                      setConfirmProximityCatchId(null);
+                      void handleCatchPlayer(
+                        nearestCatchableHider.player.id,
+                        currentPlayerId
+                      );
+                    } else {
+                      setConfirmProximityCatchId(nearestCatchableHider.player.id);
+                    }
+                  }}
+                  className={`inline-flex h-8 max-w-[215px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-bold text-white shadow-md transition-colors ${
+                    confirmProximityCatchId === nearestCatchableHider.player.id
+                      ? 'bg-amber-600 hover:bg-amber-700 animate-pulse'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  <span className="shrink-0">{nearestCatchableHider.player.emoji}</span>
+                  <span className="truncate">
+                    {confirmProximityCatchId === nearestCatchableHider.player.id
+                      ? `¿${infectionModeEnabled ? 'Infectar' : 'Pillar'} a ${nearestCatchableHider.player.name}?`
+                      : `⚡ ${nearestCatchableHider.player.name} · ${nearestCatchableHider.distM}m`}
+                  </span>
+                </button>
+              )}
+
               {myRole === 'seeker' && !allHidersCaught && !isSpectator && (
                 <button
                   type="button"
@@ -7200,12 +7416,15 @@ export const MatchScreen: React.FC<MatchScreenProps> = ({
                 snapshot={voiceSnapshot}
                 callNotice={voiceCallNotice}
                 onDismissNotice={() => setVoiceCallNotice(null)}
-                onJoin={() => void handleJoinVoiceCall()}
+                onJoin={() => void handleJoinVoiceCall(false)}
+                onJoinListenOnly={() => void handleJoinVoiceCall(true)}
                 onLeave={handleLeaveVoiceCall}
                 onToggleMute={handleToggleVoiceMute}
                 onToggleSpeaker={handleToggleVoiceSpeaker}
                 onTogglePttMode={handleToggleVoicePttMode}
                 onPttChange={handleVoicePttChange}
+                onUnlockAudio={handleUnlockVoiceAudio}
+                onReconnect={handleReconnectVoice}
               />
 
               {showMapTools && (
